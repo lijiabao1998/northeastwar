@@ -9,6 +9,8 @@ use crate::geom::{hash01, nearest_on_segment, point_in_ring, P2};
 use crate::look::{dress, Palette, Rgb};
 use crate::soup::{world, world_dir, Soup};
 
+mod frost;
+
 pub struct Board {
     pub centre: [f32; 3],
     /// Unit vector along the board, left to right as you face it.
@@ -83,8 +85,9 @@ pub fn build(city: &City, pal: &Palette) -> Scene {
     ground(city, pal, &mut scene.ground);
 
     for b in &city.buildings {
-        let built = facade::build(b, dress(b, city), pal);
+        let mut built = facade::build(b, dress(b, city), pal);
         if b.bank == Bank::China {
+            frost::roof(&mut built.solid, &b.footprint, b.height, b.id, pal);
             scene.blocks.push(Block { id: b.id, footprint: b.footprint.clone(), height: b.height, solid: built.solid, glass: built.glass, lit: built.lit, crown: built.crown });
         } else {
             scene.buildings.append(&built.solid);
@@ -282,12 +285,18 @@ fn ground(city: &City, pal: &Palette, g: &mut Soup) {
         }
     }
 
-    let brick = pal.get("pavement_brick").mix(pal.get_or("snow_tint", snow), 0.18);
+    let winter = !pal.get("snow").is_none();
+    let brick = pal.get("pavement_brick").mix(pal.get_or("snow_tint", snow), if winter { 0.62 } else { 0.18 });
     let asphalt = pal.get("asphalt").mix(pal.get("asphalt_snow_film"), 0.42);
     for (i, road) in city.roads.iter().enumerate() {
         let lift = i as f32 * 0.0006;
+        if winter {
+            frost::street(g, road, i as i64, lift, pal);
+        }
         if road.pedestrian() {
-            g.ribbon(&road.line, road.width.max(3.0), 0.03 + lift, pal.get("granite_paving"));
+            if !winter {
+                g.ribbon(&road.line, road.width.max(3.0), 0.03 + lift, pal.get("granite_paving"));
+            }
             if road.width >= 8.0 {
                 g.ribbon(&road.line, 1.6, 0.034 + lift, pal.get("granite_dark"));
             }
@@ -299,14 +308,17 @@ fn ground(city: &City, pal: &Palette, g: &mut Soup) {
             continue;
         }
         g.ribbon(&road.line, road.width + 7.0, 0.012 + lift, brick);
-        g.ribbon(&road.line, road.width, 0.04 + lift, asphalt);
+        if !winter {
+            g.ribbon(&road.line, road.width, 0.04 + lift, asphalt);
+        }
         if road.width >= 8.5 {
-            g.ribbon(&road.line, 0.16, 0.05 + lift, pal.get("road_line_yellow"));
+            g.ribbon(&road.line, 0.16, 0.05 + lift, pal.get("road_line_yellow").mix(asphalt, if winter { 0.40 } else { 0.0 }));
             for side in [-1.0f32, 1.0] {
                 g.ribbon(&offset(&road.line, side * (road.width * 0.5 - 0.12)), 0.14, 0.048 + lift, pal.get("road_line_yellow"));
             }
         }
-        // Wheel tracks worn through the snow film.
+        if winter { continue; }
+        // Broad wear on the dry road.
         for side in [-1.0f32, 1.0] {
             g.ribbon(&offset(&road.line, side * road.width * 0.24), 0.9, 0.045 + lift, pal.get("asphalt").mix(asphalt, 0.5));
         }
@@ -441,6 +453,10 @@ fn trees(city: &City, pal: &Palette, props: &mut Soup) {
                 let d = P2::new(a.cos(), a.sin());
                 props.beam(world(at.add(d.mul(0.55)), 0.0), world(at.add(d.mul(0.14)), 1.08 * scale), 0.07, stake);
             }
+        }
+        if !snow.is_none() {
+            frost::tree(props, *at, *scale, id, pal);
+            continue;
         }
         // Pollarded: a fist of stubs at the top of a thick trunk, and thin bare shoots.
         for k in 0..5 {

@@ -12,6 +12,8 @@ mod menu_ui;
 mod play;
 mod shots;
 mod sky;
+mod patina;
+mod film;
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -92,6 +94,7 @@ struct TownMesh;
 /// The materials the town is drawn with, kept to draw it again.
 #[derive(Resource)]
 struct TownMaterials {
+    masonry: Handle<StandardMaterial>,
     matte: Handle<StandardMaterial>,
     snowy: Handle<StandardMaterial>,
     glass: Handle<StandardMaterial>,
@@ -148,7 +151,8 @@ fn cut_away(
                         let white = meshes.get(&mesh.0).map(|m| {
                             let mut w = m.clone();
                             if let Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) = w.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
-                                c.iter_mut().for_each(|v| *v = [1.0, 1.0, 1.0, 1.0]);
+                                // Keep the pale outline but let the player read through overlapping roofs.
+                                c.iter_mut().for_each(|v| *v = [0.59, 0.70, 0.83, 0.55]);
                             }
                             w
                         });
@@ -201,6 +205,7 @@ fn main() {
     let interiors = sim::interior::build_interiors(&city);
     let ground = Ground::new_with_interiors(&city, &interiors);
     let assets = sim::data_dir().parent().map(|p| p.join("assets")).unwrap_or_else(|| "assets".into());
+    let film_dir = arg("--winter-film");
     let shots_dir = arg("--shots");
     let bench_dir = arg("--bench");
     let combat_dir = arg("--combat-shots");
@@ -208,7 +213,8 @@ fn main() {
     let interior_dir = arg("--interior-shots");
     // Taking pictures or timing: no window on anyone's screen, and no waiting for the
     // screen's refresh, which would put a floor of one refresh (16.7 ms at 60 Hz) under every frame.
-    let unattended = shots_dir.is_some()
+    let unattended = film_dir.is_some()
+        || shots_dir.is_some()
         || bench_dir.is_some()
         || combat_dir.is_some()
         || menu_dir.is_some()
@@ -223,7 +229,9 @@ fn main() {
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: "东北：俄罗斯入侵 — 黑河".into(),
-                    resolution: (1600, 900).into(),
+                    resolution: if film_dir.is_some() {
+                        bevy::window::WindowResolution::new(1440, 810).with_scale_factor_override(1.0)
+                    } else { (1600, 900).into() },
                     visible: !unattended,
                     present_mode: if unattended { bevy::window::PresentMode::AutoNoVsync } else { bevy::window::PresentMode::Fifo },
                     ..default()
@@ -247,7 +255,9 @@ fn main() {
     play::install(&mut app, interactive, combat_dir.is_some() || interior_dir.is_some());
     map_ui::install(&mut app, interactive || combat_dir.is_some() || interior_dir.is_some(), interactive);
     menu_ui::install(&mut app, interactive || menu_dir.is_some(), interactive || menu_dir.is_some());
-    if let Some(dir) = shots_dir {
+    if let Some(dir) = film_dir {
+        film::install(&mut app, dir);
+    } else if let Some(dir) = shots_dir {
         shots::install(&mut app, dir);
     } else if let Some(dir) = bench_dir {
         bench::install(&mut app, dir);
@@ -275,7 +285,9 @@ pub fn setup(
     let scene = sim::scene::build(&heihe.city, &heihe.palette.seasonal(&season));
 
     let matte = materials.add(StandardMaterial { perceptual_roughness: 0.92, reflectance: 0.18, ..default() });
-    let snowy = materials.add(StandardMaterial { perceptual_roughness: 0.82, reflectance: 0.3, ..default() });
+    let crust = images.add(patina::crust(0.83));
+    let masonry = materials.add(StandardMaterial { base_color_texture: Some(images.add(patina::crust(0.42))), perceptual_roughness: 0.9, reflectance: 0.20, ..default() });
+    let snowy = materials.add(StandardMaterial { base_color_texture: Some(crust), perceptual_roughness: 0.77, reflectance: 0.3, ..default() });
     let glass = materials.add(StandardMaterial { perceptual_roughness: 0.18, reflectance: 0.6, ..default() });
     // Their light is in real units, so the camera's exposure must apply to it:
     // a lit window is invisible at noon and bright at night, as it is.
@@ -297,6 +309,7 @@ pub fn setup(
     });
     let view = sim::cutaway::View::from_offset(EYE_OFFSET.to_array());
     let town = TownMaterials {
+        masonry: masonry.clone(),
         matte: matte.clone(),
         snowy,
         glass: glass.clone(),
@@ -313,7 +326,7 @@ pub fn setup(
     let mut dot = Soup::default();
     dot.boxed(P2::new(0.0, 0.0), 0.0, [0.02, 0.02, 0.02], 0.0, sim::look::Rgb { r: 1.0, g: 1.0, b: 1.0 });
     let speck = commands.spawn((Mesh3d(meshes.add(to_mesh(&dot))), MeshMaterial3d(ghost.clone()), Transform::from_xyz(0.0, 0.01, 0.0), Speck)).id();
-    commands.insert_resource(Cutaway { view, solid: matte.clone(), ghost });
+    commands.insert_resource(Cutaway { view, solid: masonry, ghost });
     commands.insert_resource(Mats { matte: matte.clone(), glass: glass.clone(), glow: window_glow.clone() });
     commands.insert_resource(sky::GlowMaterials { lamps: lamp_glow, windows: window_glow.clone() });
 
@@ -399,17 +412,18 @@ pub fn setup(
 /// windows and the lamp heads. The lamps' lights and the signboards stand where they
 /// stand whatever the season, so they are not here.
 fn spawn_town(commands: &mut Commands, scene: &sim::scene::Scene, season: &sim::look::Season, meshes: &mut Assets<Mesh>, m: &TownMaterials) {
+    commands.insert_resource(play::snow::Surface::bake(&scene.ground));
     // Snow is a little glossier than earth and grass.
     let ground = if season.snow == sim::look::SnowCover::None { m.matte.clone() } else { m.snowy.clone() };
-    commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.ground))), MeshMaterial3d(ground), TownMesh));
+    commands.spawn((Mesh3d(meshes.add(if season.snow == sim::look::SnowCover::None { to_mesh(&scene.ground) } else { patina::surface(&scene.ground) })), MeshMaterial3d(ground), TownMesh));
     commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.buildings))), MeshMaterial3d(m.matte.clone()), TownMesh));
     let view = sim::cutaway::View::from_offset(EYE_OFFSET.to_array());
     for block in &scene.blocks {
         // The same occluder the sim's tests check.
         let occluder = std::sync::Arc::new(sim::cutaway::Occluder::of_block(block, &view));
         commands.spawn((
-            Mesh3d(meshes.add(to_mesh(&block.solid))),
-            MeshMaterial3d(m.matte.clone()),
+            Mesh3d(meshes.add(patina::surface(&block.solid))),
+            MeshMaterial3d(m.masonry.clone()),
             Cut { occluder: occluder.clone(), building_id: block.id, part: Part::Solid, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
             TownMesh,
         ));
@@ -519,7 +533,7 @@ fn zoom(
         return;
     }
     let (eye, projection) = &mut *eye;
-    eye.zoom = (eye.zoom * 1.1f32.powf(turn)).clamp(0.12, 3.0);
+    eye.zoom = (eye.zoom * 1.1f32.powf(turn)).clamp(0.12, 6.5);
     set_zoom(projection, eye.zoom);
 }
 
