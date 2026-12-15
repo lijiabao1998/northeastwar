@@ -614,7 +614,7 @@ mod tests {
     }
     #[test]
     fn a_shops_history_changes_its_real_mesh_without_random_draws() {
-        let draw = |d, empty, power| {
+        let draw = |d: u32, empty: bool, power: bool| {
             let mut s = Soup::default();
             goods(
                 &mut s,
