@@ -178,6 +178,8 @@ struct Times {
     main_ms: f32,
     render_start: Option<Instant>,
     render_ms: f32,
+    stamps: [f32; 3],
+    complete:[f32;4],
 }
 
 /// Shared by the main world and the render world.
@@ -240,7 +242,7 @@ pub fn install(app: &mut App, dir: String) {
             measuring_since: None,
             round_frames: Vec::new(),
             cells: BTreeMap::new(),
-            csv: vec!["view,variant,round,frame_ms,main_ms,render_ms,gpu_ms".to_string()],
+            csv: vec!["view,variant,round,frame_ms,main_ms,render_ms,gpu_ms,extract_to_queue_ms,queue_prepare_ms,render_submit_ms,cleanup_ms".to_string()],
             intensities: BTreeMap::new(),
             physical: None,
             sun_home: None,
@@ -254,6 +256,9 @@ pub fn install(app: &mut App, dir: String) {
         render
             .insert_resource(times)
             .add_systems(Render, render_begin.before(RenderSystems::ExtractCommands))
+            .add_systems(Render, stamp::<0>.after(RenderSystems::PrepareViews).before(RenderSystems::Queue))
+            .add_systems(Render, stamp::<1>.after(RenderSystems::Prepare).before(RenderSystems::Render))
+            .add_systems(Render, stamp::<2>.after(RenderSystems::Render).before(RenderSystems::Cleanup))
             .add_systems(Render, render_end.after(RenderSystems::PostCleanup));
     }
 }
@@ -273,10 +278,19 @@ fn render_begin(t: Res<CpuTimes>) {
     t.0.lock().unwrap().render_start = Some(Instant::now());
 }
 
+// Publish only completed intervals. The render world may already be
+// working on the next frame when the main world reads this resource.
+fn stamp<const N:usize>(t:Res<CpuTimes>) {
+    let mut t=t.0.lock().unwrap();
+    if let Some(s)=t.render_start { t.stamps[N]=s.elapsed().as_secs_f32()*1000.; }
+}
+
 fn render_end(t: Res<CpuTimes>) {
     let mut t = t.0.lock().unwrap();
     if let Some(s) = t.render_start {
         t.render_ms = s.elapsed().as_secs_f32() * 1000.0;
+        let [a,b,c]=t.stamps;
+        t.complete=[a,b-a,c-b,t.render_ms-c];
     }
 }
 
@@ -508,9 +522,9 @@ fn run(
     if bench.frames > SETTLE && round > 0 {
         let since = bench.measuring_since.unwrap();
         let frame_ms = time.delta_secs() * 1000.0;
-        let (main_ms, render_ms) = {
+        let (main_ms, render_ms,[extract,prepare,submit,cleanup]) = {
             let t = cpu.0.lock().unwrap();
-            (t.main_ms, t.render_ms)
+            (t.main_ms, t.render_ms,t.complete)
         };
         // The GPU's time per pass, from timestamps that arrived since timing began.
         // Only the top-level passes are summed; nested ones are listed under their parent.
@@ -537,7 +551,7 @@ fn run(
         let view = bench.view;
         let name = bench.views[view].name;
         let gpu_field = if passes.is_empty() { String::new() } else { format!("{gpu:.3}") };
-        bench.csv.push(format!("{name},{},{round},{frame_ms:.3},{main_ms:.3},{render_ms:.3},{gpu_field}", variant.key()));
+        bench.csv.push(format!("{name},{},{round},{frame_ms:.3},{main_ms:.3},{render_ms:.3},{gpu_field},{extract:.3},{prepare:.3},{submit:.3},{cleanup:.3}", variant.key()));
         bench.round_frames.push(frame_ms);
         let cell = bench.cells.entry((view, variant)).or_default();
         cell.frame_ms.push(frame_ms);

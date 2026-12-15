@@ -71,6 +71,39 @@ impl Ground {
         }
     }
 
+    /// Closest intact facade or door jamb in hand range. Grid entries
+    /// include a metre of padding. Open passages have no imaginary support.
+    pub fn handhold(&self,p:P2,rooms:&[Interior])->Option<(P2,bool)> {
+        let mut best=None;
+        let mut distance=0.88;
+        for &id in self.grid.get(&(cell(p.x),cell(p.y)))? {
+            let ring=&self.rings[id as usize];
+            let mut gap=false;
+            for &idx in self.enterable.get(&id).into_iter().flatten() {
+                let Some(room)=rooms.get(idx) else {continue};
+                for door in std::iter::once(&room.front_door).chain(room.back_door.iter()) {
+                    let along=p.sub(door.at).dot(door.dir);
+                    let half=door.width*0.5;
+                    if along.abs()>half+0.12 || p.dist(door.at)>half+1.0 {continue}
+                    gap=true;
+                    let edge=if door.open || door.destroyed {
+                        if along<0. {-half}else{half}
+                    } else {along.clamp(-half,half)};
+                    let point=door.at.add(door.dir.mul(edge));
+                    let d=p.dist(point);
+                    if d<distance {distance=d; best=Some((point,true));}
+                }
+            }
+            if gap {continue}
+            for i in 0..ring.len() {
+                let q=nearest_on_segment(p,ring[i],ring[(i+1)%ring.len()]);
+                let d=p.dist(q);
+                if d<distance {distance=d;best=Some((q,false));}
+            }
+        }
+        best
+    }
+
     pub fn solid_count(&self) -> usize {
         self.rings.len()
     }

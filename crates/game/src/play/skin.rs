@@ -22,6 +22,7 @@ use sim::{
 #[derive(Component, Default)]
 pub(crate) struct Live {
     driver: Driver,
+    gesture: super::living::Gesture,
     pub(super) trail: super::snow::Trail,
 }
 
@@ -97,6 +98,9 @@ pub(super) fn setup(
 
 pub(super) fn apply(
     play: Res<PlayState>,
+    town: Res<crate::Heihe>,
+    streets: Res<super::living::Streets>,
+    mut tape: ResMut<super::take::Tape>,
     skins: Res<Skins>,
     mut actors: Query<(Entity, &mut Live, &SkinnedMesh, &mut Mesh3d, &Visibility)>,
     batch: Res<super::snow::Batch>,
@@ -145,7 +149,27 @@ pub(super) fn apply(
             input.actor.vault,
         );
         let alive = input.actor.state != sim::figure::AnimState::Dead;
-        let (variant, pose) = view.driver.sample(input);
+        let state = input.actor.state;
+        let (mut variant, mut pose) = view.driver.sample(input);
+        let local = true;
+        let playback = if local { tape.sample().copied() } else { None };
+        if let Some(frame) = playback {
+            variant = frame.outfit;
+        }
+        let yaw = view.driver.heading;
+        view.gesture.shape(
+            sim,
+            &town.ground,
+            &surface,
+            &mut pose,
+            id,
+            at,
+            yaw,
+            state,
+            speed,
+            variant < 2,
+            outside,
+        );
         if play.started && view.driver.landed {
             audio.footstep = Some(sim.player_speed > 4.2);
         }
@@ -153,11 +177,15 @@ pub(super) fn apply(
         if mesh.0 != *handle {
             mesh.0 = handle.clone();
         }
-        let joints = rig::joints(opts, &pose);
+        let mut joints = rig::joints(opts, &pose);
+        view.gesture.touch(&mut joints);
         // Diagnostic stills can place the camera actor away from the simulation.
         // In live play both local and replicated seats use the same surface and yaw.
         let mut root = transforms.get_mut(entity).expect("actor transform");
-        if play.started
+        if let Some(frame) = playback {
+            joints = frame.joints;
+            root.set_if_neq(frame.root);
+        } else if play.started
             && (root.translation.x - at.x).abs() < 0.001
             && (root.translation.z + at.y).abs() < 0.001
         {
@@ -166,6 +194,16 @@ pub(super) fn apply(
             root.rotation = Quat::from_rotation_y(facing + std::f32::consts::FRAC_PI_2);
             if outside {
                 root.translation.y = surface.at(at) + super::vault_hop_y(vault);
+            }
+            if local && outside && alive && !play.paused {
+                tape.record(super::take::Sample {
+                    time: t,
+                    root: *root,
+                    joints,
+                    outfit: variant,
+                });
+            } else if local && !outside {
+                *tape = default();
             }
             let head = &joints[5];
             let rot = Mat3::from_cols_array_2d(&head.rot).transpose();
@@ -201,6 +239,9 @@ pub(super) fn apply(
                     .with_rotation(Quat::from_mat3(&basis).normalize()),
             );
         }
+    }
+    if play.started {
+        streets.air(&mut marks, sim, &surface);
     }
     if marks.pos.is_empty() {
         visible.set_if_neq(Visibility::Hidden);

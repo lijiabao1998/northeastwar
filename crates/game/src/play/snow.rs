@@ -109,7 +109,7 @@ fn w(p: P2, h: f32) -> Vec3 {
 }
 
 // A radial opacity falloff in one translucent mesh for all feet and vapour.
-fn spot(g: &mut Soup, centre: Vec3, x: Vec3, z: Vec3, color: [f32; 4]) {
+pub(super) fn spot(g: &mut Soup, centre: Vec3, x: Vec3, z: Vec3, color: [f32; 4]) {
     let start = g.pos.len() as u32;
     for k in 0..=10 {
         let (s, c) = (TAU * k as f32 / 10.).sin_cos();

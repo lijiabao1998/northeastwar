@@ -4697,6 +4697,14 @@ impl WorldSim {
             return;
         }
         let panicked = self.alert_stage >= 2;
+        // Read neighbours from one snapshot so iteration order cannot cause
+        // a chain reaction. Sixteen passers-by in Heihe, no per-frame heap.
+        let mut crowd = [(P2::default(),0u32);16];
+        let mut count=0;
+        for p in self.pedestrians.iter().filter(|p|!p.hidden).take(crowd.len()) {
+            crowd[count]=(p.at,p.id);
+            count+=1;
+        }
         for ped in &mut self.pedestrians {
             if ped.hidden {
                 continue;
@@ -4718,6 +4726,7 @@ impl WorldSim {
                 ped.fled_for += dt;
                 best
             } else {
+                ped.fled_for=0.;
                 let path = &city.paths[ped.path_idx % city.paths.len()];
                 let wp = path[ped.wp_idx.min(path.len() - 1)];
                 if ped.at.dist(wp) < 1.3 {
@@ -4729,16 +4738,46 @@ impl WorldSim {
                 }
                 path[ped.wp_idx.min(path.len() - 1)]
             };
-            let wish = target.sub(ped.at);
-            if wish.len() < 0.05 {
+            let mut wish = target.sub(ped.at).norm();
+            let delay=ped.hesitation();
+            let wait=if panicked {ped.fled_for<delay} else {
+                let phase=self.sim_time+18.*hash01(ped.id as i64,881);
+                phase.rem_euclid(19.0)<0.88
+            };
+            let mut separation=P2::default();
+            let mut neighbour=None;
+            let mut nearest=3.6;
+            for &(at,id) in &crowd[..count] {
+                if id==ped.id {continue}
+                let delta=ped.at.sub(at);
+                let d=delta.len();
+                if d<nearest && d>0.02 {nearest=d; neighbour=Some(at);}
+                if d<0.94 {
+                    let away=if d>0.02 {delta.norm()} else {wish.right().mul(if ped.id<id {1.}else{-1.})};
+                    separation=separation.add(away.mul((0.94-d)*1.32));
+                }
+            }
+            if wait {
+                // Turn towards a neighbour before setting off.
+                if let Some(at)=neighbour {wish=at.sub(ped.at).norm();}
+            } else {
+                wish=wish.add(separation).norm();
+            }
+            if wish.len()>0.01 {
+                let turn=wish.y.atan2(wish.x)-ped.facing;
+                ped.facing+=turn.sin().atan2(turn.cos())*(1.-(-8.*dt).exp());
+            }
+            if wait || dt<=0. || target.dist(ped.at)<0.05 {
+                ped.speed=0.;
                 continue;
             }
-            let speed = if panicked { 3.5 } else { 1.15 };
-            let dir = wish.norm();
-            ped.at = ground.step(ped.at, ped.at.add(dir.mul(speed * dt)), 0.28);
-            ped.facing = dir.y.atan2(dir.x);
-            ped.speed = speed;
-            ped.phase += (std::f32::consts::TAU * speed / (0.95 + 0.42 * speed)) * dt;
+            let pace=ped.pace(panicked);
+            let speed=(ped.speed+dt*if panicked {8.4} else {3.2}).min(pace);
+            let old=ped.at;
+            ped.at=ground.step(old,old.add(wish.mul((speed*dt).min(old.dist(target)))),0.28);
+            let distance=old.dist(ped.at).min(speed*dt);
+            ped.speed=distance/dt;
+            ped.phase=(ped.phase+std::f32::consts::TAU*distance/ped.stride(ped.speed)).rem_euclid(std::f32::consts::TAU);
         }
     }
 
@@ -11247,5 +11286,29 @@ mod tests {
         sim.tick(&city, &ground, &forces, &SimInput { toggle_flashlight: true, ..Default::default() }, 0.1);
         assert!(!sim.flashlight_on);
         assert_eq!(sim.flashlight_illumination_scale(), (0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod street_behaviour {
+    use super::*;
+    #[test]
+    fn neighbours_react_in_waves_and_resume_from_the_same_snapshot() {
+        let (mut city,_)=crate::load_heihe().unwrap();
+        let mut s=WorldSim::new(&city);
+        let ground=Ground::new_with_interiors(&city,&s.interiors);
+        city.heat.clear();
+        s.alert_stage=2;
+        for _ in 0..8 {s.step_pedestrians(&city,&ground,0.1);}
+        assert!(s.pedestrians.iter().any(|p|p.speed>0.01));
+        assert!(s.pedestrians.iter().any(|p|p.speed==0.));
+        let mut copy=crate::save::from_bytes(&crate::save::to_bytes(&s).unwrap()).unwrap();
+        for _ in 0..27 {
+            s.step_pedestrians(&city,&ground,0.1);
+            copy.step_pedestrians(&city,&ground,0.1);
+        }
+        assert_eq!(serde_json::to_string(&s.pedestrians).unwrap(),serde_json::to_string(&copy.pedestrians).unwrap());
+        for _ in 0..205 {s.step_pedestrians(&city,&ground,0.1);}
+        assert!(s.pedestrians.iter().all(|p|p.hidden));
     }
 }

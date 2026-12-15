@@ -28,6 +28,8 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) mod motion;
 mod driver;
+mod living;
+pub(crate) mod take;
 pub(crate) mod skin;
 pub(crate) mod snow;
 
@@ -194,6 +196,7 @@ pub struct ActorPools {
     lancet: Option<Entity>,
     friendly_fpv: Option<Entity>,
     tank_hulls: HashMap<u32, Entity>,
+    rides: HashMap<u32, living::Ride>,
     tank_turrets: HashMap<u32, Entity>,
     tank_lasers: HashMap<u32, Entity>,
     ghost_preview: Option<Entity>,
@@ -261,13 +264,14 @@ pub fn install(app: &mut App, interactive: bool, combat_shots: bool) {
     app.insert_resource(Interactive { play: interactive, hud: show_hud })
         .insert_resource(PlayStateSeed(forces))
         .init_resource::<ActorPools>()
+        .init_resource::<take::Tape>()
         .init_resource::<SpeedActionQueue>()
         .add_systems(Startup, setup_play.after(crate::setup))
-        .add_systems(PostStartup, (skin::setup, snow::setup))
-        .add_systems(PostUpdate, skin::apply.before(TransformSystems::Propagate));
+        .add_systems(PostStartup, (skin::setup, snow::setup, living::setup))
+        .add_systems(PostUpdate, (living::rebuild,skin::apply).chain().before(TransformSystems::Propagate));
 
     if interactive {
-        app.add_systems(Update, step_play.after(crate::tick).before(crate::follow))
+        app.add_systems(Update, step_play.after(crate::tick).before(crate::follow).before(crate::cut_away))
             .add_systems(Update, (sync_actors, sync_fx, sync_hud, autosave).after(step_play));
     } else if combat_shots {
         app.add_systems(Update, (sync_actors, sync_fx, sync_hud));
@@ -416,8 +420,15 @@ fn build_smoke_soup() -> Soup {
 fn build_veh_track_soup() -> Soup {
     let mut s = Soup::default();
     let rut_col = Rgb { r: 0.30, g: 0.33, b: 0.38 };
-    s.boxed(P2::new(-0.92, 0.0), 0.0, [0.42, 0.03, 1.25], 0.0, rut_col);
-    s.boxed(P2::new(0.92, 0.0), 0.0, [0.42, 0.03, 1.25], 0.0, rut_col);
+    // A compressed centre, two broken tread edges and displaced snow.
+    for side in [-1.,1.] {
+        let x=side*0.92;
+        s.boxed(P2::new(x,0.),0.,[0.43,0.012,2.33],0.,rut_col);
+        s.boxed(P2::new(x+side*0.265,0.),0.,[0.11,0.048,2.29],0.,Rgb{r:0.71,g:0.75,b:0.82});
+        for j in 0..8 {
+            s.boxed(P2::new(x,-1.01+j as f32*0.29),0.012,[0.45,0.013,0.078],side*0.13,Rgb{r:0.44,g:0.46,b:0.52});
+        }
+    }
     s
 }
 
@@ -592,7 +603,10 @@ fn cache_poses(
         // local and remote seats use live joints and share eight outfits.
         let count = if role == Role::Civilian && variant < 8 { 1 } else { motion::frames(anim) };
         for f in 0..count {
-            let p = motion::sample(anim, speed, f);
+            let mut p = motion::sample(anim, speed, f);
+            if role==Role::Civilian && (10..15).contains(&variant) {
+                living::civilian(&mut p,variant-10,anim,f);
+            }
             let soup = build_figure(&opts, &p);
             out.insert(AtlasKey { role, variant, anim, frame: f }, meshes.add(actor_mesh(soup)));
         }
@@ -649,7 +663,7 @@ pub fn setup_play(
     ];
     for (ci, coat) in ped_coats.into_iter().enumerate() {
         let opts = FigureOpts { role: Role::Civilian, coat, female: ci % 3 == 1, ..Default::default() };
-        cache_poses(&mut meshes, &mut map, Role::Civilian, 10 + ci as u8, opts, &[(AnimState::Idle, 0.0), (AnimState::Walk, 1.8), (AnimState::Run, 3.8)]);
+        cache_poses(&mut meshes, &mut map, Role::Civilian, 10 + ci as u8, opts, &[(AnimState::Idle, 0.0), (AnimState::Walk, 1.18), (AnimState::Run, 3.54), (AnimState::Crouch,0.)]);
     }
 
     let militia_coats = [
@@ -1270,6 +1284,7 @@ pub fn step_play(
     mut clock: ResMut<Clock>,
     mut player: Single<(&mut Player, &mut Transform, &mut Mesh3d)>,
     soot_q: Query<Entity, With<SootMark>>,
+    mut tape:ResMut<take::Tape>,
     (menu, mut audio_q, mut audio_state, mut speed_q, mut map, scenario): (
         Res<MenuScreen>,
         ResMut<AudioQueue>,
@@ -1280,6 +1295,11 @@ pub fn step_play(
     ),
 ) {
     if *menu != MenuScreen::Playing || !play.started {
+        if let Some(root)=tape.exit(&mut play.paused,&mut eye_q.0.cam_pan) {
+            player.0.at=play.sim.player_at;
+            *player.1=root;
+        }
+        if !play.started {*tape=default();}
         audio_state.menu_open = true;
         speed_q.actions.clear();
         return;
@@ -1287,6 +1307,18 @@ pub fn step_play(
     audio_state.menu_open = false;
     play.click_cooldown = (play.click_cooldown - time.delta_secs()).max(0.0);
     let map_open = map.as_ref().is_some_and(|m| m.open);
+
+    let local=play.sim.player_at;
+    let enabled=!map_open && !play.sim.sleeping && !play.sim.passing && !play.sim.dead && play.sim.active_interior.is_none();
+    let (who,tf,_)=&mut *player;
+    if tape.controls(&keys,time.delta_secs().min(0.12),local,&mut play.paused,
+        &mut eye_q.0.cam_pan,tf,enabled,false) {
+        who.at=if tape.active(){P2::new(tf.translation.x,-tf.translation.z)}else{local};
+        if !tape.active(){tf.translation.x=local.x;tf.translation.z=-local.y;}
+        speed_q.actions.clear();
+        play.click_cooldown=0.24;
+        return
+    }
 
     // Drain HUD speed bar clicks first so click_cooldown suppresses accidental firing on click.
     for action in speed_q.actions.drain(..) {
@@ -1833,10 +1865,13 @@ pub fn sync_actors(
         if tf.rotation != rotation {
             tf.rotation = rotation;
         }
-        let anim = if play.sim.alert_stage >= 2 { AnimState::Run } else { AnimState::Walk };
+        let anim = if play.sim.alert_stage >= 2 && ped.fled_for<ped.hesitation() {
+            AnimState::Crouch
+        } else if ped.speed<0.08 {AnimState::Idle}
+        else if ped.speed>1.85 {AnimState::Run} else {AnimState::Walk};
         let variant = 10 + (pa.idx % 5) as u8;
-        let actor = motion::Actor { state: anim, speed: 0.0, phase: ped.phase, low: false, vault: 0.0 };
-        let (_, frame) = actor.frame(play.sim.sim_time, 0.0, f32::INFINITY);
+        let actor = motion::Actor { state: anim, speed: ped.speed, phase: ped.phase, low: false, vault: 0.0 };
+        let (_, frame) = actor.frame(play.sim.sim_time+ped.id as f32*0.71, 0.0, f32::INFINITY);
         if let Some(h) = atlas.meshes.get(&AtlasKey { role: Role::Civilian, variant, anim, frame }) {
             if mesh.0 != *h {
                 mesh.0 = h.clone();
@@ -2297,7 +2332,10 @@ pub fn sync_actors(
         let yaw = tr.dir.y.atan2(tr.dir.x);
         let fade = (1.0 - tr.age / 120.0).clamp(0.35, 1.0);
         if tr.is_vehicle {
-            let tf = Transform::from_xyz(tr.at.x, 0.028, -tr.at.y)
+            let y=pools.tracks.get(&tr.id).filter(|_| !surface.is_changed())
+                .and_then(|e|pool_q.get(*e).ok()).map(|(tf,_,_)|tf.translation.y)
+                .unwrap_or_else(||surface.at(tr.at)+0.009);
+            let tf = Transform::from_xyz(tr.at.x, y, -tr.at.y)
                 .with_rotation(Quat::from_rotation_y(yaw + std::f32::consts::FRAC_PI_2))
                 .with_scale(Vec3::new(1.0, 1.0, fade));
             upsert_pooled(&mut commands, &mut pools.tracks, &mut pool_q, tr.id, atlas.veh_track_mesh.clone(), &mats.matte, tf, &mut seen);
@@ -2514,13 +2552,12 @@ pub fn sync_actors(
     let mut seen_lasers = HashSet::new();
     for t in &play.sim.tanks {
         let mi = t.kind.index();
-        let hull_tf = Transform::from_xyz(t.at.x, 0.0, -t.at.y)
-            .with_rotation(Quat::from_rotation_y(t.hull_yaw + std::f32::consts::FRAC_PI_2));
+        let hull_tf=pools.rides.entry(t.id).or_default().update(t.at,t.hull_yaw,play.sim.sim_time,&surface);
         upsert_pooled(&mut commands, &mut pools.tank_hulls, &mut pool_q, t.id, atlas.tank_hull_meshes[mi].clone(), &mats.matte, hull_tf, &mut seen_hulls);
 
         let turret_y = t.kind.turret_mount_y();
-        let turret_tf = Transform::from_xyz(t.at.x, turret_y, -t.at.y)
-            .with_rotation(Quat::from_rotation_y(t.turret_yaw + std::f32::consts::FRAC_PI_2));
+        let turret_tf=hull_tf.mul_transform(Transform::from_xyz(0.,turret_y,0.)
+            .with_rotation(Quat::from_rotation_y(t.turret_yaw-t.hull_yaw)));
         upsert_pooled(&mut commands, &mut pools.tank_turrets, &mut pool_q, t.id, atlas.tank_turret_meshes[mi].clone(), &mats.matte, turret_tf, &mut seen_turrets);
 
         if let Some((tgt, tf_floor)) = t.locked_target {
@@ -2537,6 +2574,7 @@ pub fn sync_actors(
             }
         }
     }
+    pools.rides.retain(|id,_|seen_hulls.contains(id));
     prune_pool(&mut commands, &mut pools.tank_hulls, &seen_hulls);
     prune_pool(&mut commands, &mut pools.tank_turrets, &seen_turrets);
     prune_pool(&mut commands, &mut pools.tank_lasers, &seen_lasers);
@@ -2748,6 +2786,7 @@ pub fn sync_fx(
 }
 
 pub fn sync_hud(
+    tape:Res<take::Tape>,
     play: Res<PlayState>,
     menu: Res<MenuScreen>,
     clock: Res<Clock>,
@@ -3074,6 +3113,15 @@ pub fn sync_hud(
                 } else {
                     *vis = Visibility::Hidden;
                 }
+            }
+        }
+        if active && (tape.active() || !tape.notice.is_empty()) {
+            if matches!(role,HudRole::Prompt) {
+                text.0=if !tape.active() {tape.notice.to_owned()} else {"动作回看  ·  P 定格  ·  ← → 半秒  ·  滚轮变焦  ·  F9 返回".to_owned()};
+                visible=Visibility::Inherited;
+                color.0=Color::srgb(1.,0.89,0.59);
+            } else if matches!(role,HudRole::RadioFeed | HudRole::Sms) && tape.active(){
+                visible=Visibility::Hidden;
             }
         }
         if visible != Visibility::Hidden {

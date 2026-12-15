@@ -3,6 +3,7 @@
 //! out of flat pieces: wall, bands, pilasters, frames, glass, a roof under
 //! snow, and on Central Street a cone or a dome on a corner.
 
+mod courtyard;
 use crate::city::Building;
 use crate::geom::{hash01, P2};
 use crate::look::{Dress, Kind, Palette, Rgb};
@@ -68,9 +69,19 @@ fn box_on(soup: &mut Soup, a: P2, dir: P2, out: P2, s0: f32, s1: f32, h0: f32, h
     if s1 - s0 < 0.02 || h1 - h0 < 0.02 || p1 - p0 < 0.01 {
         return;
     }
-    let centre = a.add(dir.mul((s0 + s1) * 0.5)).add(out.mul((p0 + p1) * 0.5));
-    let yaw = dir.y.atan2(dir.x);
-    soup.boxed(centre, h0, [s1 - s0, h1 - h0, p1 - p0], yaw, colour);
+    // The back of a flush fixture is already a wall. Keep all exposed
+    // surfaces (including the backs of stand-off units) and shared corners.
+    let point = |s:f32, p:f32, h:f32| world(a.add(dir.mul(s)).add(out.mul(p)),h);
+    let panel = |s:f32,p:f32| [point(s,p,h0),point(s,p,h1)];
+    let [a0,a1]=panel(s0,p1);
+    let [b0,b1]=panel(s1,p1);
+    let [c0,c1]=panel(s1,p0);
+    let [d0,d1]=panel(s0,p0);
+    soup.quad([a0,b0,b1,a1], world_dir(out), colour);
+    soup.quad([b0,c0,c1,b1], world_dir(dir), colour);
+    soup.quad([d0,a0,a1,d1], world_dir(dir.mul(-1.)), colour);
+    soup.quad([a1,b1,c1,d1], [0.,1.,0.], colour);
+    if p0 > 0.0 {soup.quad([c0,d0,d1,c1], world_dir(out.mul(-1.)), colour);}
 }
 
 fn ac_unit(soup: &mut Soup, pal: &Palette, a: P2, dir: P2, out: P2, cx: f32, h0: f32, p0: f32) {
@@ -146,7 +157,7 @@ pub fn build(b: &Building, dress: Dress, pal: &Palette) -> Built {
                     e.piece(0.0, len, h - 0.18, h + 0.12, 0.03, trim);
                 }
             }
-            let _ = e.len;
+            e.service(pal, top, b.id.wrapping_add(i as i64 * 191));
         }
 
         let (count, first, step) = bays(len);
@@ -169,6 +180,10 @@ pub fn build(b: &Building, dress: Dress, pal: &Palette) -> Built {
                     let target = if lit { &mut out.lit } else { &mut out.glass };
                     piece_on(target, a, dir, outw, cx - half + 0.15, cx + half - 0.15, 0.45, 2.62, 0.07, glass);
 
+                    let seed = b.id.wrapping_add(bay_key as i64 * 373);
+                    if hash01(seed, 417) < 0.74 {
+                        Edge {a,dir,out:outw,len,soup:&mut out.solid}.stall(pal,cx,half,seed,k%2==0||count==1);
+                    }
                     if k % 2 == 0 || count == 1 {
                         let door_w = (half * 0.48).clamp(0.42, 0.62);
                         let curtain = if hash01(b.id, 300 + bay_key) < 0.55 {
@@ -271,6 +286,10 @@ pub fn build(b: &Building, dress: Dress, pal: &Palette) -> Built {
                     glass.mix(frame, 0.35 * (fade - 0.35))
                 };
                 piece_on(target, a, dir, outw, cx - w, cx + w, s, h, 0.15, pane);
+                if !stair && h-s>0.86 && w>0.62 && hash01(b.id, 64370 + key)<0.21 {
+                    let seed=b.id.wrapping_add(key as i64*379);
+                    Edge {a,dir,out:outw,len,soup:&mut out.solid}.home(pal,cx,w,s,h,seed);
+                }
                 // Glazing bars and snow-capped sill.
                 piece_on(&mut out.solid, a, dir, outw, cx - 0.035, cx + 0.035, s, h, 0.17, frame);
                 let trans_h = s + (h - s) * 0.65;
