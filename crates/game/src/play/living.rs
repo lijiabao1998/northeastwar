@@ -599,16 +599,23 @@ mod tests {
         let floor = Surface::default();
         let p = P2::new(0., 0.);
         let base = r.update(p, 0., 0., &floor).rotation;
+        let mut rise = 0.0f32;
         for i in 1..11 {
-            r.update(P2::new(i as f32 * 0.21, 0.), 0., i as f32 * 0.05, &floor);
+            let tf = r.update(P2::new(i as f32 * 0.21, 0.), 0., i as f32 * 0.05, &floor);
+            rise = rise.max((tf.rotation * Vec3::Z).y);
         }
+        assert!(rise > 0.01, "acceleration should raise the nose");
         let stop = P2::new(2.1, 0.);
-        let rolled = r.update(stop, 0.2, 0.55, &floor);
-        assert_eq!(rolled, r.update(stop, 0.2, 0.55, &floor));
-        assert!(rolled.rotation.x.abs() + rolled.rotation.z.abs() > 0.001);
+        let first = r.update(stop, 0., 0.55, &floor);
+        assert_eq!(first, r.update(stop, 0., 0.55, &floor));
+        // A spring can cross level on the very first braking frame.
+        // Check the signed excursion over the stop, then its final rest.
+        let mut dip = 0.0f32;
         for i in 12..70 {
-            r.update(stop, 0., i as f32 * 0.05, &floor);
+            let tf = r.update(stop, 0., i as f32 * 0.05, &floor);
+            dip = dip.min((tf.rotation * Vec3::Z).y);
         }
+        assert!(dip < -0.02, "braking should dip the nose before it settles");
         assert!(r.update(stop, 0., 3.5, &floor).rotation.dot(base) > 0.99998);
         assert_eq!(r.update(p, 0., 0., &floor).rotation, base);
     }
