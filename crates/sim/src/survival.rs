@@ -1165,6 +1165,7 @@ pub struct TickOutput {
 
 #[derive(Clone, Debug, Default)]
 pub struct SimInput {
+    pub errand: Option<crate::district::Plan>,
     pub wish_move: P2,
     pub sprinting: bool,
     pub interact_held: bool,
@@ -1263,6 +1264,8 @@ pub struct WorldSim {
     /// The neighbours in the home building (L4's second part).
     #[serde(default)]
     pub people: crate::people::People,
+    #[serde(default)]
+    pub district: crate::district::District,
     pub dead: bool,
     #[serde(with = "crate::save::static_str")]
     pub death_zh: crate::save::StaticText,
@@ -1570,6 +1573,7 @@ impl WorldSim {
             purse: Default::default(),
             market: Default::default(),
             people: Default::default(),
+            district: Default::default(),
         };
         sim.deal_purse();
         sim
@@ -1662,6 +1666,8 @@ impl WorldSim {
         if self.dead {
             return;
         }
+        let id = self.life_seat();
+        self.district.players[id].stand_down();
         self.dead = true;
         self.death_zh = zh;
         self.death_en = en;
@@ -3138,6 +3144,7 @@ impl WorldSim {
         } else if self.body.fatigue < SLEEP_MIN_FATIGUE {
             self.say("还不困。", "You are not tired.");
         } else {
+            self.district.rest();
             self.sleeping = true;
             self.body.asleep = true;
             self.slept_hours = 0.0;
@@ -3277,45 +3284,47 @@ impl WorldSim {
         }
 
         // 2. Player movement, visited street cells & snow footprints.
-        let wish_len = input.wish_move.len();
-        if wish_len > 0.05 {
-            let prev_step = (self.player_phase / std::f32::consts::PI).floor() as i32;
-            let dir = input.wish_move.norm();
-            let base_speed = if input.sprinting { 6.0 } else { 3.4 };
-            let speed = base_speed * self.body.move_scale;
-            let to = self.player_at.add(dir.mul(speed * dt));
-            let cur_floor = if self.active_interior.is_some() { self.player_floor } else { 0 };
-            let mut next_pos = ground.step_with_interiors_on_floor(&self.interiors, self.player_at, to, 0.35, cur_floor, false);
-            // From the break-up to the freeze-up the river is open water.
-            if cur_floor == 0 && !ground.on_ice(self.player_at) && ground.on_ice(next_pos) && self.ice_cm() < 1.0 {
-                next_pos = self.player_at;
-                if self.subtitle_ttl <= 0.0 {
-                    self.say("江面开河了，没有冰可以走。", "The river is open water: there is no ice to walk on.");
+        if !self.cycle_move(input, ground, dt) {
+            let wish_len = input.wish_move.len();
+            if wish_len > 0.05 {
+                let prev_step = (self.player_phase / std::f32::consts::PI).floor() as i32;
+                let dir = input.wish_move.norm();
+                let base_speed = if input.sprinting { 6.0 } else { 3.4 };
+                let speed = base_speed * self.body.move_scale;
+                let to = self.player_at.add(dir.mul(speed * dt));
+                let cur_floor = if self.active_interior.is_some() { self.player_floor } else { 0 };
+                let mut next_pos = ground.step_with_interiors_on_floor(&self.interiors, self.player_at, to, 0.35, cur_floor, false);
+                // From the break-up to the freeze-up the river is open water.
+                if cur_floor == 0 && !ground.on_ice(self.player_at) && ground.on_ice(next_pos) && self.ice_cm() < 1.0 {
+                    next_pos = self.player_at;
+                    if self.subtitle_ttl <= 0.0 {
+                        self.say("江面开河了，没有冰可以走。", "The river is open water: there is no ice to walk on.");
+                    }
                 }
-            }
-            if cur_floor == 0 && self.player_vault_t <= 0.0 && next_pos.dist(self.player_at) > 0.01 {
-                if self.barricades.iter().any(|b| {
-                    !b.shoved
-                        && b.hp > 0.0
-                        && matches!(b.kind, BarricadeKind::Sandbag | BarricadeKind::Trench)
-                        && b.at.dist(next_pos) <= 1.05
-                        && b.at.dist(self.player_at) > 1.05
-                }) {
-                    self.player_vault_t = 0.45;
+                if cur_floor == 0 && self.player_vault_t <= 0.0 && next_pos.dist(self.player_at) > 0.01 {
+                    if self.barricades.iter().any(|b| {
+                        !b.shoved
+                            && b.hp > 0.0
+                            && matches!(b.kind, BarricadeKind::Sandbag | BarricadeKind::Trench)
+                            && b.at.dist(next_pos) <= 1.05
+                            && b.at.dist(self.player_at) > 1.05
+                    }) {
+                        self.player_vault_t = 0.45;
+                    }
                 }
+                self.player_at = next_pos;
+                self.player_facing = dir.y.atan2(dir.x);
+                self.player_speed = speed;
+                self.player_gait = if input.sprinting { Gait::Run } else { Gait::Walk };
+                self.player_phase += (std::f32::consts::TAU * speed / (0.95 + 0.42 * speed)) * dt;
+                let next_step = (self.player_phase / std::f32::consts::PI).floor() as i32;
+                if next_step != prev_step {
+                    out.footstep = true;
+                }
+            } else {
+                self.player_speed = 0.0;
+                self.player_gait = Gait::Still;
             }
-            self.player_at = next_pos;
-            self.player_facing = dir.y.atan2(dir.x);
-            self.player_speed = speed;
-            self.player_gait = if input.sprinting { Gait::Run } else { Gait::Walk };
-            self.player_phase += (std::f32::consts::TAU * speed / (0.95 + 0.42 * speed)) * dt;
-            let next_step = (self.player_phase / std::f32::consts::PI).floor() as i32;
-            if next_step != prev_step {
-                out.footstep = true;
-            }
-        } else {
-            self.player_speed = 0.0;
-            self.player_gait = Gait::Still;
         }
         self.visited.insert(((self.player_at.x / 20.0).floor() as i32, (self.player_at.y / 20.0).floor() as i32));
 
@@ -3326,8 +3335,12 @@ impl WorldSim {
             return out;
         }
         // 2c. Checkpoints and the office where you register (they may take hours).
-        let street_took_e = self.step_occupied_streets(city, ground, forces, input) || self.step_money_places(city, ground, input);
-        if self.dead {
+        // Keep the street clock running during a transfer. An E press
+        // that cancels a job must not also interact with a second target.
+        let cancel_press = input.interact_just_pressed && self.errands().job.is_some();
+        let street = if cancel_press { &SimInput::default() } else { input };
+        let street_took_e = self.step_occupied_streets(city, ground, forces, street) || self.step_money_places(city, ground, street);
+         if self.dead {
             return out;
         }
 
@@ -3388,7 +3401,7 @@ impl WorldSim {
         self.handle_items(input);
 
         // 4. Scavenging shops & progressive supply caches, indoor loot, NPC dialogue & resistance rally.
-        if !street_took_e {
+        if !self.life_step(input, dt, ground) && !street_took_e && !self.errands().bike.riding {
             self.step_interactions(input, dt, &mut out);
         }
 
@@ -4206,6 +4219,44 @@ impl WorldSim {
         }
     }
 
+    pub fn life_seat(&self) -> usize { 0 }
+
+    // Fast pickup and sorting use the same one-shot award and the same seed.
+    pub(crate) fn collect_room(&mut self, i_idx: usize, pf: u8, li: usize) {
+        let (label, lk, back, lid) = if pf == 0 {
+            let l = &self.interiors[i_idx].loots[li];
+            (l.label, l.kind, l.in_backroom, l.id as i64)
+        } else {
+            let l = &self.interiors[i_idx].floors[pf as usize].loots[li];
+            (l.label, l.kind, l.in_backroom, l.id as i64)
+        };
+        if pf == 0 {
+            self.interiors[i_idx].loots[li].searched = true;
+        } else {
+            self.interiors[i_idx].floors[pf as usize].loots[li].searched = true;
+        }
+        let rolled = roll_shop(lk, lid * 131 + i_idx as i64 * 37 + pf as i64 * 17);
+        self.inv.food += rolled.food;
+        self.inv.water += rolled.water;
+        self.inv.bandage += rolled.bandage;
+        self.inv.warmer += rolled.warmer;
+        self.inv.scrap += rolled.scrap + u32::from(back);
+        self.inv.coal += rolled.coal + u32::from(back && matches!(self.interiors[i_idx].kind, InteriorKind::Hardware | InteriorKind::BasementShelter));
+        self.inv.molotov += rolled.molotov;
+        self.inv.medicine += rolled.medicine;
+        if matches!(self.interiors[i_idx].kind, InteriorKind::BasementShelter) && back && lid % 2 == 0 {
+            self.inv.rpg += 1;
+            self.inv.hj12 += 1;
+            self.inv.grenades += 2;
+            self.inv.unlock_primary(PrimaryWeapon::Qbz191);
+            self.inv.unlock_primary(PrimaryWeapon::Saiga12);
+        }
+        if rolled.coat && self.body.coat_bonus < 0.35 {
+            self.body.coat_bonus = 0.35;
+        }
+        self.say(&format!("翻找了 [{label}]，收获一批过冬物资！"), "Searched indoor shelves.");
+    }
+
     fn interact_interior(&mut self, i_idx: usize, input: &SimInput, out: &mut TickOutput) -> bool {
         let pat = self.player_at;
         let in_room = self.active_interior == Some(i_idx);
@@ -4386,41 +4437,14 @@ impl WorldSim {
                 self.prompt = format!("{owner}的东西，人还住在这儿");
                 return true;
             }
-            let (label, lk, back, lid) = if pf == 0 {
-                let l = &self.interiors[i_idx].loots[li];
-                (l.label, l.kind, l.in_backroom, l.id as i64)
-            } else {
-                let l = &self.interiors[i_idx].floors[pf as usize].loots[li];
-                (l.label, l.kind, l.in_backroom, l.id as i64)
-            };
+            if !crate::district::can_reach(&self.interiors[i_idx], pat, crate::district::shelves(&self.interiors[i_idx], pf)[li].at, pf) {
+                return false;
+            }
             if input.interact_just_pressed {
-                if pf == 0 {
-                    self.interiors[i_idx].loots[li].searched = true;
-                } else {
-                    self.interiors[i_idx].floors[pf as usize].loots[li].searched = true;
-                }
-                let rolled = roll_shop(lk, lid * 131 + i_idx as i64 * 37 + pf as i64 * 17);
-                self.inv.food += rolled.food;
-                self.inv.water += rolled.water;
-                self.inv.bandage += rolled.bandage;
-                self.inv.warmer += rolled.warmer;
-                self.inv.scrap += rolled.scrap + u32::from(back);
-                self.inv.coal += rolled.coal + u32::from(back && matches!(self.interiors[i_idx].kind, InteriorKind::Hardware | InteriorKind::BasementShelter));
-                self.inv.molotov += rolled.molotov;
-                self.inv.medicine += rolled.medicine;
-                if matches!(self.interiors[i_idx].kind, InteriorKind::BasementShelter) && back && lid % 2 == 0 {
-                    self.inv.rpg += 1;
-                    self.inv.hj12 += 1;
-                    self.inv.grenades += 2;
-                    self.inv.unlock_primary(PrimaryWeapon::Qbz191);
-                    self.inv.unlock_primary(PrimaryWeapon::Saiga12);
-                }
-                if rolled.coat && self.body.coat_bonus < 0.35 {
-                    self.body.coat_bonus = 0.35;
-                }
-                self.say(&format!("翻找了 [{label}]，收获一批过冬物资！"), "Searched indoor shelves.");
+                self.collect_room(i_idx, pf, li);
                 return true;
             }
+            let label = crate::district::shelves(&self.interiors[i_idx], pf)[li].label;
             self.prompt = format!("按 E：翻找 {}F 的 [{label}]", pf + 1);
             return true;
         }

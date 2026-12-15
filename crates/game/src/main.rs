@@ -582,9 +582,16 @@ pub fn set_zoom(projection: &mut Projection, zoom: f32) {
     }
 }
 
-fn follow(tape:Res<play::take::Tape>, player: Single<&Transform, (With<Player>, Without<Eye>)>, mut eye: Single<(&Eye, &mut Transform)>) {
+fn follow(game:Option<Res<play::PlayState>>,tape:Res<play::take::Tape>, player: Single<&Transform, (With<Player>, Without<Eye>)>, mut eye: Single<(&Eye, &mut Transform)>) {
     let (eye_c, eye_tf) = &mut *eye;
-    let offset=eye_c.cam_pan.add(tape.lead);
+    let mut offset=eye_c.cam_pan.add(tape.lead);
+     if let Some(play)=game.filter(|p|p.started&&!tape.active()&&p.sim.active_interior.is_some()){
+         if let Some(job)=&play.sim.errands().job {
+             let t=(job.elapsed/job.plan.task.seconds()).clamp(0.,1.);
+             let ease=(t*std::f32::consts::PI).sin().powi(2);
+             offset=offset.add(job.focus.sub(job.from).mul(0.28*ease));
+         }
+     }
     let target = player.translation + Vec3::new(offset.x, 1.0, -offset.y);
     let next = Transform::from_translation(target + EYE_OFFSET).looking_at(target, Vec3::Y);
     if eye_tf.translation != next.translation || eye_tf.rotation != next.rotation {

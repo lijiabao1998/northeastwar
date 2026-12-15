@@ -101,6 +101,7 @@ pub(super) fn apply(
     town: Res<crate::Heihe>,
     streets: Res<super::living::Streets>,
     mut tape: ResMut<super::take::Tape>,
+    mut parcels:ResMut<super::errands::Hands>,
     skins: Res<Skins>,
     mut actors: Query<(Entity, &mut Live, &SkinnedMesh, &mut Mesh3d, &Visibility)>,
     batch: Res<super::snow::Batch>,
@@ -112,6 +113,7 @@ pub(super) fn apply(
     mut audio: ResMut<crate::audio::AudioQueue>,
 ) {
     let sim = &play.sim;
+    parcels.0 = [None;4];
     let mut marks = sim::soup::Soup::default();
     let winter = season.0.snow != sim::look::SnowCover::None;
     for (entity, mut view, rig, mut mesh, vis) in &mut actors {
@@ -156,7 +158,11 @@ pub(super) fn apply(
         if let Some(frame) = playback {
             variant = frame.outfit;
         }
-        let yaw = view.driver.heading;
+        let seat = if local {sim.life_seat()}else{id as usize};
+         let errand = &sim.district.players[seat.min(3)];
+         let busy = alive && playback.is_none() && (errand.bike.riding || errand.job.is_some());
+         if busy {variant &= 1;}
+         let yaw = if busy && errand.bike.riding {errand.bike.yaw}else{view.driver.heading};
         view.gesture.shape(
             sim,
             &town.ground,
@@ -170,15 +176,17 @@ pub(super) fn apply(
             variant < 2,
             outside,
         );
-        if play.started && view.driver.landed {
+        if play.started && !busy && view.driver.landed {
             audio.footstep = Some(sim.player_speed > 4.2);
         }
         let (opts, handle) = &skins.0[variant as usize];
         if mesh.0 != *handle {
             mesh.0 = handle.clone();
         }
-        let mut joints = rig::joints(opts, &pose);
-        view.gesture.touch(&mut joints);
+        if busy {super::errands::pose(errand,&mut pose);}
+         let mut joints = rig::joints(opts, &pose);
+         let parcel = if busy {super::errands::hold(errand,&mut joints)}
+         else {view.gesture.touch(&mut joints);None};
         // Diagnostic stills can place the camera actor away from the simulation.
         // In live play both local and replicated seats use the same surface and yaw.
         let mut root = transforms.get_mut(entity).expect("actor transform");
@@ -189,7 +197,7 @@ pub(super) fn apply(
             && (root.translation.x - at.x).abs() < 0.001
             && (root.translation.z + at.y).abs() < 0.001
         {
-            let facing = view.driver.heading;
+            let facing = yaw;
             let contact = view.driver.strike;
             root.rotation = Quat::from_rotation_y(facing + std::f32::consts::FRAC_PI_2);
             if outside {
@@ -205,7 +213,10 @@ pub(super) fn apply(
             } else if local && !outside {
                 *tape = default();
             }
-            let head = &joints[5];
+            if let Some(at) = parcel {
+                 parcels.0[seat.min(3)]=Some(Transform::from_translation(root.transform_point(at)).with_rotation(root.rotation));
+             }
+             let head = &joints[5];
             let rot = Mat3::from_cols_array_2d(&head.rot).transpose();
             let mouth = root
                 .transform_point(Vec3::from_array(head.pos) + rot * Vec3::new(0., 0.056, 0.097));
@@ -222,7 +233,7 @@ pub(super) fn apply(
                     alive,
                     winter,
                     outdoors: outside,
-                    on_ground: pose.grounded,
+                    on_ground: pose.grounded && !busy,
                     dir: sim::geom::P2::new(facing.cos(), facing.sin()),
                 },
             );

@@ -23,12 +23,14 @@ struct Reel {
     warm: u32,
     report: String,
     days: bool,
+    houses: bool,
     show_take: bool,
 }
 pub fn install(app: &mut App, path: String) {
     std::fs::create_dir_all(&path).expect("create output directory");
     app.insert_resource(Reel {
         path,
+        houses: std::env::var_os("NORTHEAST_HOUSEHOLDS").is_some(),
         days: std::env::var_os("NORTHEAST_STREET_DAYS").is_some(),
         show_take: std::env::var_os("NORTHEAST_REVIEW").is_some(),
         report: "frame,time,x,y,zoom,state,speed,cover\n".into(),
@@ -85,7 +87,7 @@ fn route(
         return;
     }
     let i = film.frame;
-    let end = if film.days {
+    let end = if film.houses { 15 * 16 } else if film.days {
         96
     } else if film.show_take {
         LENGTH + 167
@@ -100,6 +102,102 @@ fn route(
         }
         film.frame += 1;
         return;
+    }
+    if film.houses {
+        // Pose and light fixtures for review, not autonomous play. Only the
+        // output folder is written and no personal slot is read or changed.
+        use sim::{district::{Job,Plan,Place,Task},interior::{InteriorKind,FLOOR_H}};
+        let shot=(i/16) as usize;
+        let names=["shop", "sort", "carry", "empty", "home", "heat", "upstairs","loaded","riding","snow-day","thaw","summer","autumn","second-winter","fourth-winter"];
+        let name=names[shot];
+        if i%16==0 {
+            let focus=P2::new(-139.,-221.);
+            let road=heihe.ground.step(focus,focus,0.35);
+            sim.player_at=road;
+            sim.active_interior=None;
+            sim.cutaway_interior=None;
+            sim.player_floor=0;
+            sim.player_speed=0.;
+            sim.player_facing=-0.64;
+            sim.sim_time=4.;
+            sim.hour=13.;
+            sim.blackout=false;
+            sim.district=default();
+            let zoom;
+            if shot<=6{
+                let home=sim.home_index().unwrap();
+                let idx=if shot<4 {
+                    sim.interiors.iter().enumerate()
+                    .filter(|(_,r)|matches!(r.kind,InteriorKind::Food|InteriorKind::Drink|InteriorKind::Shop)
+                     &&r.depth>4.1&&r.half_w>2.1&&!r.loots.is_empty()&&r.colliders.len()>=2)
+                    .max_by_key(|(_,r)|r.colliders.len()).map(|(index,_)|index).unwrap_or(home)
+                }else{home};
+                sim.active_interior=Some(idx);
+                sim.cutaway_interior=Some(idx);
+                if shot<4{
+                    let r=&mut sim.interiors[idx];
+                    let goal=r.loots[0].at;
+                    let dir=r.u;
+                    let p=goal.add(dir.mul(0.79));
+                    sim.player_at=r.step_inside(p,0.34);
+                    let delta=goal.sub(sim.player_at);
+                    sim.player_facing=delta.y.atan2(delta.x);
+                    r.loots[0].searched=shot>=2;
+                    if shot==1||shot==2{
+                        let task=if shot==1{Task::Sort}else{Task::Take(0)};
+                        let plan=Plan{place:Place::Shelf(idx,0,r.loots[0].id),task};
+                        sim.district.players[0].job=Some(Job{plan,elapsed:0.55*task.seconds(),from:sim.player_at,focus:goal});
+                    }
+                    zoom=4.9;
+                }else if shot==6{
+                    sim.assault_over=true;
+                    sim.dawn_survived=true;
+                    sim.hour=36.;
+                    sim.deal_people();
+                    let r=&sim.interiors[home];
+                    sim.player_floor=sim.people.flats.iter().filter(|n|n.at_home()).max_by_key(|n|n.household.people()).map_or(1,|n|n.floor);
+                    sim.player_at=r.stairwell_world();
+                    zoom=3.7;
+                }else{
+                    sim.hour=21.;
+                    let r=&mut sim.interiors[idx];
+                    sim.blackout=true;
+                    r.stove_fuel_s=if shot==5 {3600.}else{0.};
+                    sim.player_at=r.step_inside(r.stove_at.unwrap().sub(r.u.mul(0.9)),0.35);
+                    zoom=4.8;
+                }
+            }else if shot<=8{
+                let b=&mut sim.district.players[0].bike;
+                sim.player_facing=0.62;
+                b.at=Some(road);b.yaw=sim.player_facing;
+                b.stock=[1,2,4,2];b.riding=shot==8;
+                if !b.riding{sim.player_at=road.add(P2::new(0.63,0.973));}
+                zoom=6.5;
+            }else{
+                let day=[0,91,165,263,365,1095][shot-9];
+                sim.hour=day as f32*24.+13.;
+                sim.alert_stage=if day==0 {0}else{2};
+                for d in &mut sim.doors {d.searched=day>30&&d.at.dist(focus)<42.;}
+                zoom=2.95;
+            }
+            let bytes=sim::save::to_bytes(sim).unwrap();
+            *sim=sim::save::from_bytes(&bytes).unwrap();
+            std::fs::write(format!("{}/{name}.sav",film.path),&bytes).unwrap();
+            clock.hour=sim.hour;
+            clock.blackout=sim.blackout;
+            player.0.at=sim.player_at;
+            player.1.translation=Vec3::new(sim.player_at.x,sim.player_floor as f32*FLOOR_H+if sim.active_interior.is_some(){0.07}else{0.},-sim.player_at.y);
+            eye.0.zoom=zoom;
+            crate::set_zoom(&mut eye.1,zoom);
+            writeln!(&mut film.report,"{i},{},{},{},{zoom},{name},0,{}",sim.hour,sim.player_at.x,sim.player_at.y,sim.blackout).unwrap();
+        }
+        if shot==8 {sim.district.players[0].bike.wheel+=0.31;}
+        sim.sim_time+=1./30.;
+        if i%16==15 {
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(format!("{}/{name}.png",film.path)));
+        }
+        film.frame+=1;
+        return
     }
     if film.days {
         // Explicit fixtures, not a time-lapse of an autonomous survival run.

@@ -369,7 +369,7 @@ impl WorldSim {
         self.people
             .flats
             .iter()
-            .filter(|n| n.at_home())
+            .filter(|n| n.at_home() && !self.district.away(n.id))
             .filter_map(|n| self.neighbour_at(n).map(|p| (NPC_BASE + n.id, n.floor, p)))
             .collect()
     }
@@ -777,7 +777,7 @@ impl WorldSim {
     }
 
     /// What you can give a neighbour now, for what they asked or need.
-    fn can_give(&self, n: &Neighbour) -> Option<Need> {
+    pub(crate) fn can_give(&self, n: &Neighbour) -> Option<Need> {
         let t = get();
         let want = n.asking.or_else(|| {
             if n.household.old() && n.heat_days < 1.0 {
@@ -822,17 +822,29 @@ impl WorldSim {
         true
     }
 
+    pub(crate) fn visit_only(&mut self, i: usize) {
+        let t = get();
+        let day = clock::day_index(self.hour);
+        let n = self.people.flats[i].clone();
+        let first_today = n.talked_day != Some(day);
+        let f = &mut self.people.flats[i];
+        if first_today {
+            f.talked_day = Some(day);
+            f.trust = (f.trust + t.num("trust", "per_talk")).min(1.0);
+        }
+        let line = talk(&self.people.flats[i], self.people.list_given);
+        self.say(&format!("{}：{line}", n.name_zh), &format!("{}: they talk a while.", n.name_en));
+    }
+
     /// E by a neighbour in their flat: give what they need if you have it, find
     /// the dead, or talk.
     pub(crate) fn step_people_here(&mut self, i_idx: usize, pf: u8, pat: P2, input: &SimInput) -> bool {
         if !self.assault_over || Some(i_idx) != self.home_index() || pf == 0 {
             return false;
         }
-        let t = get();
-        let day = clock::day_index(self.hour);
         let near = (0..self.people.flats.len()).find(|&i| {
             let n = &self.people.flats[i];
-            n.floor == pf && matches!(n.fate, Fate::Home | Fate::Dead) && self.neighbour_at(n).is_some_and(|p| p.dist(pat) <= 2.3)
+            n.floor == pf && !self.district.away(n.id) && matches!(n.fate, Fate::Home | Fate::Dead) && self.neighbour_at(n).is_some_and(|p| p.dist(pat) <= 2.3)
         });
         let Some(i) = near else { return false };
         let n = self.people.flats[i].clone();
@@ -853,15 +865,8 @@ impl WorldSim {
                 self.say(&format!("你给了{}{what}。{}", n.name_zh, thanks(&n)), &format!("You give {} what they need.", n.name_en));
                 return true;
             }
-            let first_today = n.talked_day != Some(day);
-            let f = &mut self.people.flats[i];
-            if first_today {
-                f.talked_day = Some(day);
-                f.trust = (f.trust + t.num("trust", "per_talk")).min(1.0);
-            }
-            let line = talk(&self.people.flats[i], self.people.list_given);
-            self.say(&format!("{}：{line}", n.name_zh), &format!("{}: they talk a while.", n.name_en));
-            return true;
+            self.visit_only(i);
+             return true;
         }
         self.prompt = match (give, n.asking) {
             (Some(Need::Food), _) => format!("按 E：给{}一份吃的（还剩 {:.0} 天的）", n.name_zh, n.food_days),
