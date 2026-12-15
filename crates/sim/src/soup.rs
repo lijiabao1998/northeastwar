@@ -223,20 +223,27 @@ impl Soup {
     pub fn chunks(&self, cell: f32) -> Vec<Soup> {
         let mut map: std::collections::BTreeMap<(i32, i32), Soup> = std::collections::BTreeMap::new();
         let inv = if cell > 0.0 { 1.0 / (3.0 * cell) } else { 1.0 / 360.0 };
+        // Keep the last destination per source index. Never weld coincident
+        // vertices with different normals, paint or UVs. Returning to an old
+        // cell may copy one vertex again but can never reference another cell.
+        let mut remap = vec![(0, 0, u32::MAX); self.pos.len()];
         for t in self.idx.chunks_exact(3) {
             let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
             let (p0, p1, p2) = (self.pos[i0], self.pos[i1], self.pos[i2]);
             let cx = ((p0[0] + p1[0] + p2[0]) * inv).floor() as i32;
             let cz = ((p0[2] + p1[2] + p2[2]) * inv).floor() as i32;
             let bucket = map.entry((cx, cz)).or_default();
-            let base = bucket.pos.len() as u32;
-            for &i in &[i0, i1, i2] {
-                bucket.pos.push(self.pos[i]);
-                bucket.nor.push(self.nor[i]);
-                bucket.col.push(self.col[i]);
-                bucket.uv.push(self.uv[i]);
+            for i in [i0, i1, i2] {
+                let slot = &mut remap[i];
+                if slot.2 == u32::MAX || (slot.0, slot.1) != (cx, cz) {
+                    *slot = (cx, cz, bucket.pos.len() as u32);
+                    bucket.pos.push(self.pos[i]);
+                    bucket.nor.push(self.nor[i]);
+                    bucket.col.push(self.col[i]);
+                    bucket.uv.push(self.uv[i]);
+                }
+                bucket.idx.push(slot.2);
             }
-            bucket.idx.extend_from_slice(&[base, base + 1, base + 2]);
         }
         map.into_values().filter(|s| s.triangles() > 0).collect()
     }
@@ -296,6 +303,39 @@ mod tests {
             assert!(n[0] * stored[0] + n[1] * stored[1] + n[2] * stored[2] > 0.0);
         }
         assert_eq!(s.triangles(), 24);
+    }
+
+    #[test]
+    fn chunks_preserve_every_corner_across_seams_and_cell_changes() {
+        let mut s = Soup::default();
+        for value in [0.25, 0.75] {
+            s.quad_uv(
+                [[-3., 0., 0.], [3., 0., 0.], [3., 0., 1.], [-3., 0., 1.]],
+                [0., 1., 0.],
+                Rgb { r: value, g: 0., b: 0. },
+                [[value, 1.]; 4],
+            );
+        }
+        let corners = |s: &Soup| {
+            s.idx.iter().map(|&i| {
+                let j = i as usize;
+                (s.pos[j], s.nor[j], s.col[j], s.uv[j])
+            }).collect::<Vec<_>>()
+        };
+        let mut expected = corners(&s);
+        let parts = s.chunks(1.);
+        assert_eq!(parts.len(), 2);
+        for part in &parts {
+            for corner in corners(part) {
+                let i = expected.iter().position(|c| c == &corner).unwrap();
+                expected.swap_remove(i);
+            }
+        }
+        assert!(expected.is_empty());
+        for p in &mut s.pos { p[0] += 10.; }
+        let same = s.chunks(120.);
+        assert_eq!(same[0].pos.len(), 8);
+        assert_eq!(corners(&same[0]), corners(&s));
     }
 
     #[test]

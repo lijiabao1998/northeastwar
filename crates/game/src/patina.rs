@@ -86,6 +86,29 @@ pub fn crust(strength: f32) -> Image {
     image
 }
 
+// Keep the full vertex precision. Small batches can address all their
+// vertices with 16 bits. Textured surfaces supply their projected UVs once.
+fn town_indices(s: &Soup) -> bevy::mesh::Indices {
+    use bevy::mesh::Indices;
+    if s.pos.len() <= usize::from(u16::MAX) + 1 {
+        Indices::U16(s.idx.iter().map(|&i| i as u16).collect())
+    } else {
+        Indices::U32(s.idx.clone())
+    }
+}
+
+fn town_mesh(s: &Soup, colours: Vec<[f32; 4]>) -> Mesh {
+    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, s.pos.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, s.nor.clone())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+        .with_inserted_indices(town_indices(s))
+}
+
+pub fn plain(s: &Soup) -> Mesh {
+    town_mesh(s, s.col.clone())
+}
+
 pub fn surface(s: &Soup) -> Mesh {
     // Anchor the projection to the world, including the two sides of every
     // seam between road pieces. Wall streaks run vertically.
@@ -115,9 +138,7 @@ pub fn surface(s: &Soup) -> Mesh {
             [c[0] * k, c[1] * k, c[2] * k, c[3]]
         })
         .collect();
-    crate::to_mesh(s)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
+    town_mesh(s, colours).with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
 }
 
 /// Split only the detailed winter pavement. Putting the river, snow field
@@ -161,6 +182,18 @@ pub fn tiles(s: &Soup) -> Vec<Soup> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn town_index_boundary_keeps_the_high_bit() {
+        let mut s = Soup::default();
+        for count in [65536usize, 65537] {
+            s.pos.resize(count, [0.; 3]);
+            s.idx = vec![0, 42, (count - 1) as u32];
+            let indices = town_indices(&s);
+            assert_eq!(matches!(indices, bevy::mesh::Indices::U16(_)), count == 65536);
+            assert_eq!(indices.iter().collect::<Vec<_>>(), vec![0, 42, count - 1]);
+        }
+    }
+
     #[test]
     fn local_tiles_retain_each_street_triangle_and_reuse_vertices() {
         use sim::{geom::P2, look::Rgb};

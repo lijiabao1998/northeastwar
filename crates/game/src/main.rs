@@ -70,7 +70,7 @@ enum Part {
 #[derive(Component)]
 struct Cut {
     /// The building up to its parapet, and its crown if it has one (sim::cutaway::Occluder).
-    occluder: std::sync::Arc<sim::cutaway::Occluder>,
+    block: usize,
     building_id: i64,
     part: Part,
     hidden: bool,
@@ -121,28 +121,51 @@ struct Cutaway {
     ghost: Handle<StandardMaterial>,
 }
 
+// Replaced atomically with the town, including on a season change. All
+// parts of a building share one visibility result at the current footprint.
+#[derive(Resource, Default)]
+struct TownCuts {
+    blocks: Vec<(sim::cutaway::Occluder, bool)>,
+    last: Option<(f32, f32, bool, Option<i64>)>,
+}
+
 /// Buildings between the camera and you turn to glass; enterable buildings peel completely off.
 fn cut_away(
     eye: Single<&Eye>,
     cutaway: Option<Res<Cutaway>>,
+    cache: Option<ResMut<TownCuts>>,
     play: Option<Res<play::PlayState>>,
     player: Single<&Player>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut parts: Query<(&mut Cut, &mut MeshMaterial3d<StandardMaterial>, &mut Mesh3d, &mut Visibility)>,
 ) {
-    let Some(cutaway) = cutaway else { return };
+    let (Some(cutaway), Some(mut cache)) = (cutaway, cache) else { return };
     let peel_bid = play
         .as_deref()
         .and_then(|p| p.sim.cutaway_interior.and_then(|i| p.sim.interiors.get(i)).map(|it| it.building_id));
     // A long stride can put the toe in front of the standing silhouette.
     // In a close view test its full reach as well, including the low snow plane.
-    let toe = (eye.zoom > 1.5).then(|| {
+    let key = (player.at.x, player.at.y, eye.zoom > 1.5, peel_bid);
+    if cache.last == Some(key) {
+        return;
+    }
+    let mut changed = cache.last.is_none_or(|last| last.3 != peel_bid);
+    cache.last = Some(key);
+    let toe = key.2.then(|| {
         let towards = P2::new(EYE_OFFSET.x, -EYE_OFFSET.z).norm();
         player.at.add(towards.mul(0.86))
     });
+    for (occluder, hidden) in &mut cache.blocks {
+        let hide = occluder.hides(player.at, &cutaway.view, 2.5)
+            || toe.is_some_and(|p| occluder.hides(p, &cutaway.view, 2.5));
+        changed |= *hidden != hide;
+        *hidden = hide;
+    }
+    if !changed {
+        return;
+    }
     for (mut cut, mut material, mut mesh, mut visibility) in &mut parts {
-        let hide = cut.occluder.hides(player.at, &cutaway.view, 2.5)
-            || toe.is_some_and(|p| cut.occluder.hides(p, &cutaway.view, 2.5));
+        let hide = cache.blocks[cut.block].1;
         let peel = peel_bid == Some(cut.building_id);
         if hide == cut.hidden && peel == cut.peeled {
             continue;
@@ -423,52 +446,54 @@ fn spawn_town(commands: &mut Commands, scene: &sim::scene::Scene, season: &sim::
     commands.insert_resource(play::snow::Surface::bake(&scene.ground));
     // Snow is a little glossier than earth and grass.
     if season.snow == sim::look::SnowCover::None {
-        commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.ground))), MeshMaterial3d(m.matte.clone()), TownMesh));
+        commands.spawn((Mesh3d(meshes.add(patina::plain(&scene.ground))), MeshMaterial3d(m.matte.clone()), TownMesh));
     } else {
         for tile in patina::tiles(&scene.ground) {
             commands.spawn((Mesh3d(meshes.add(patina::surface(&tile))), MeshMaterial3d(m.snowy.clone()), TownMesh));
         }
     }
-    commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.buildings))), MeshMaterial3d(m.matte.clone()), TownMesh));
+    commands.spawn((Mesh3d(meshes.add(patina::plain(&scene.buildings))), MeshMaterial3d(m.matte.clone()), TownMesh));
     let view = sim::cutaway::View::from_offset(EYE_OFFSET.to_array());
-    for block in &scene.blocks {
+    let mut cuts = TownCuts::default();
+    for (index, block) in scene.blocks.iter().enumerate() {
         // The same occluder the sim's tests check.
-        let occluder = std::sync::Arc::new(sim::cutaway::Occluder::of_block(block, &view));
+        cuts.blocks.push((sim::cutaway::Occluder::of_block(block, &view), false));
         commands.spawn((
             Mesh3d(meshes.add(patina::surface(&block.solid))),
             MeshMaterial3d(m.masonry.clone()),
-            Cut { occluder: occluder.clone(), building_id: block.id, part: Part::Solid, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
+            Cut { block: index, building_id: block.id, part: Part::Solid, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
             TownMesh,
         ));
         if block.glass.triangles() > 0 {
             commands.spawn((
-                Mesh3d(meshes.add(to_mesh(&block.glass))),
+                Mesh3d(meshes.add(patina::plain(&block.glass))),
                 MeshMaterial3d(m.glass.clone()),
-                Cut { occluder: occluder.clone(), building_id: block.id, part: Part::Window, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
+                Cut { block: index, building_id: block.id, part: Part::Window, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
                 TownMesh,
             ));
         }
         if block.lit.triangles() > 0 {
             commands.spawn((
-                Mesh3d(meshes.add(to_mesh(&block.lit))),
+                Mesh3d(meshes.add(patina::plain(&block.lit))),
                 MeshMaterial3d(m.window_glow.clone()),
-                Cut { occluder, building_id: block.id, part: Part::Window, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
+                Cut { block: index, building_id: block.id, part: Part::Window, hidden: false, peeled: false, own_mesh: None, glass_mesh: None },
                 TownMesh,
             ));
         }
     }
     for chunk in scene.props.chunks(120.0) {
-        commands.spawn((Mesh3d(meshes.add(to_mesh(&chunk))), MeshMaterial3d(m.matte.clone()), TownMesh));
+        commands.spawn((Mesh3d(meshes.add(patina::plain(&chunk))), MeshMaterial3d(m.matte.clone()), TownMesh));
     }
     if scene.glass.triangles() > 0 {
-        commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.glass))), MeshMaterial3d(m.glass.clone()), TownMesh));
+        commands.spawn((Mesh3d(meshes.add(patina::plain(&scene.glass))), MeshMaterial3d(m.glass.clone()), TownMesh));
     }
     if scene.lit.triangles() > 0 {
-        commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.lit))), MeshMaterial3d(m.window_glow.clone()), TownMesh));
+        commands.spawn((Mesh3d(meshes.add(patina::plain(&scene.lit))), MeshMaterial3d(m.window_glow.clone()), TownMesh));
     }
     for chunk in scene.lamp_glow.chunks(120.0) {
-        commands.spawn((Mesh3d(meshes.add(to_mesh(&chunk))), MeshMaterial3d(m.lamp_glow.clone()), TownMesh));
+        commands.spawn((Mesh3d(meshes.add(patina::plain(&chunk))), MeshMaterial3d(m.lamp_glow.clone()), TownMesh));
     }
+    commands.insert_resource(cuts);
 }
 
 /// When the season turns (the snow goes or comes, the river opens or freezes, the
@@ -560,8 +585,11 @@ pub fn set_zoom(projection: &mut Projection, zoom: f32) {
 fn follow(player: Single<&Transform, (With<Player>, Without<Eye>)>, mut eye: Single<(&Eye, &mut Transform)>) {
     let (eye_c, eye_tf) = &mut *eye;
     let target = player.translation + Vec3::new(eye_c.cam_pan.x, 1.0, -eye_c.cam_pan.y);
-    eye_tf.translation = target + EYE_OFFSET;
-    eye_tf.look_at(target, Vec3::Y);
+    let next = Transform::from_translation(target + EYE_OFFSET).looking_at(target, Vec3::Y);
+    if eye_tf.translation != next.translation || eye_tf.rotation != next.rotation {
+        eye_tf.translation = next.translation;
+        eye_tf.rotation = next.rotation;
+    }
 }
 
 fn tick(
@@ -589,18 +617,22 @@ fn tick(
     }
 }
 
-fn hud(clock: Res<Clock>, player: Single<&Player>, heihe: Res<Heihe>, mut text: Single<&mut Text, With<ClockText>>) {
+fn hud(clock: Res<Clock>, player: Single<&Player>, heihe: Res<Heihe>, mut text: Single<&mut Text, With<ClockText>>, mut address: Local<Option<(f32, f32, String)>>) {
     // The nearest named street, so you know where in Heihe you are.
-    let mut street = "";
-    let mut best = 40.0;
-    for road in heihe.city.roads.iter().filter(|r| !r.name.is_empty()) {
-        let d = sim::geom::dist_to_polyline(player.at, &road.line);
-        if d < best {
-            best = d;
-            street = &road.name;
+    if heihe.is_changed() || address.as_ref().is_none_or(|(x, y, _)| (*x, *y) != (player.at.x, player.at.y)) {
+        let mut street = "";
+        let mut best = 40.0;
+        for road in heihe.city.roads.iter().filter(|r| !r.name.is_empty()) {
+            let d = sim::geom::dist_to_polyline(player.at, &road.line);
+            if d < best {
+                best = d;
+                street = &road.name;
+            }
         }
+        let ice = if heihe.ground.on_ice(player.at) { "黑龙江冰面" } else { street };
+        *address = Some((player.at.x, player.at.y, ice.to_owned()));
     }
-    let ice = if heihe.ground.on_ice(player.at) { "黑龙江冰面" } else { street };
+    let ice = &address.as_ref().unwrap().2;
     let spd = if clock.speed > 1.05 { format!("  [{}x加速]", clock.speed as u32) } else { String::new() };
     let (date, time) = {
         let full = sim::clock::label(clock.hour);
@@ -614,3 +646,6 @@ fn hud(clock: Res<Clock>, player: Single<&Player>, heihe: Res<Heihe>, mut text: 
         text.0 = line;
     }
 }
+
+#[cfg(test)]
+mod frame_tests;

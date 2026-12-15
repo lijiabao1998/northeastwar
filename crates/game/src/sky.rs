@@ -101,7 +101,7 @@ pub fn apply(
     ),
     glow: Option<Res<GlowMaterials>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    (cutaway, gfx): (Option<Res<crate::Cutaway>>, Res<crate::graphics::Graphics>),
+    (cutaway, gfx, town): (Option<Res<crate::Cutaway>>, Res<crate::graphics::Graphics>, Option<Res<crate::TownMaterials>>),
     (mut last, mut lamps_were_on, mut blackout_was, mut ghost_state, mut last_fog, mut last_cloud, mut flashlight_was): (
         Local<f32>,
         Local<Option<bool>>,
@@ -117,6 +117,7 @@ pub fn apply(
         && *last != 0.0
         && *lamps_were_on == Some(lamp_on)
         && *blackout_was == Some(clock.blackout)
+        && (clock.fog < 0.01) == (*last_fog < 0.01)
         && (clock.fog - *last_fog).abs() < 0.01
         && (clock.overcast - *last_cloud).abs() < 0.01
         && *flashlight_was == Some(clock.flashlight_on)
@@ -220,6 +221,20 @@ pub fn apply(
         }
     }
 
+    // Skip the per-fragment fog calculation only while its alpha is zero.
+    // Keep the camera pipeline warm and change uniforms once per transition.
+    if let Some(town) = town.as_deref() {
+        let on = clock.fog >= 0.01;
+        for handle in [&town.matte, &town.masonry, &town.snowy, &town.glass, &town.window_glow, &town.lamp_glow]
+            .into_iter().chain(cutaway.as_ref().map(|c| &c.ghost))
+        {
+            if materials.get(handle).is_some_and(|m| m.fog_enabled != on) {
+                if let Some(mut m) = materials.get_mut(handle) {
+                    m.fog_enabled = on;
+                }
+            }
+        }
+    }
     if clock.fog < 0.01 {
         fog_q.color = Color::NONE;
         fog_q.falloff = bevy::pbr::FogFalloff::Linear { start: 900.0, end: 1200.0 };
