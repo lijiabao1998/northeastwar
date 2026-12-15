@@ -123,6 +123,7 @@ struct Cutaway {
 
 /// Buildings between the camera and you turn to glass; enterable buildings peel completely off.
 fn cut_away(
+    eye: Single<&Eye>,
     cutaway: Option<Res<Cutaway>>,
     play: Option<Res<play::PlayState>>,
     player: Single<&Player>,
@@ -133,8 +134,15 @@ fn cut_away(
     let peel_bid = play
         .as_deref()
         .and_then(|p| p.sim.cutaway_interior.and_then(|i| p.sim.interiors.get(i)).map(|it| it.building_id));
+    // A long stride can put the toe in front of the standing silhouette.
+    // In a close view test its full reach as well, including the low snow plane.
+    let toe = (eye.zoom > 1.5).then(|| {
+        let towards = P2::new(EYE_OFFSET.x, -EYE_OFFSET.z).norm();
+        player.at.add(towards.mul(0.86))
+    });
     for (mut cut, mut material, mut mesh, mut visibility) in &mut parts {
-        let hide = cut.occluder.hides(player.at, &cutaway.view, 2.5);
+        let hide = cut.occluder.hides(player.at, &cutaway.view, 2.5)
+            || toe.is_some_and(|p| cut.occluder.hides(p, &cutaway.view, 2.5));
         let peel = peel_bid == Some(cut.building_id);
         if hide == cut.hidden && peel == cut.peeled {
             continue;
@@ -414,8 +422,13 @@ pub fn setup(
 fn spawn_town(commands: &mut Commands, scene: &sim::scene::Scene, season: &sim::look::Season, meshes: &mut Assets<Mesh>, m: &TownMaterials) {
     commands.insert_resource(play::snow::Surface::bake(&scene.ground));
     // Snow is a little glossier than earth and grass.
-    let ground = if season.snow == sim::look::SnowCover::None { m.matte.clone() } else { m.snowy.clone() };
-    commands.spawn((Mesh3d(meshes.add(if season.snow == sim::look::SnowCover::None { to_mesh(&scene.ground) } else { patina::surface(&scene.ground) })), MeshMaterial3d(ground), TownMesh));
+    if season.snow == sim::look::SnowCover::None {
+        commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.ground))), MeshMaterial3d(m.matte.clone()), TownMesh));
+    } else {
+        for tile in patina::tiles(&scene.ground) {
+            commands.spawn((Mesh3d(meshes.add(patina::surface(&tile))), MeshMaterial3d(m.snowy.clone()), TownMesh));
+        }
+    }
     commands.spawn((Mesh3d(meshes.add(to_mesh(&scene.buildings))), MeshMaterial3d(m.matte.clone()), TownMesh));
     let view = sim::cutaway::View::from_offset(EYE_OFFSET.to_array());
     for block in &scene.blocks {

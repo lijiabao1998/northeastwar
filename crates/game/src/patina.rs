@@ -120,9 +120,75 @@ pub fn surface(s: &Soup) -> Mesh {
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
 }
 
+/// Split only the detailed winter pavement. Putting the river, snow field
+/// and long avenues in the local buckets would make their bounds span town.
+/// Each short triangle retains its exact positions, normals and colours;
+/// shared vertices are copied only at tile boundaries.
+pub fn tiles(s: &Soup) -> Vec<Soup> {
+    use std::collections::BTreeMap;
+    let mut buckets = BTreeMap::<(i32, i32), Soup>::new();
+    let mut last = vec![None; s.pos.len()];
+    let cell = |p: [f32; 3]| ((p[0] / 96.).floor() as i32, (p[2] / 96.).floor() as i32);
+    for tri in s.idx.chunks_exact(3) {
+        let a = s.pos[tri[0] as usize];
+        let b = s.pos[tri[1] as usize];
+        let c = s.pos[tri[2] as usize];
+        let wide = [0, 2]
+            .iter()
+            .any(|&i| a[i].max(b[i]).max(c[i]) - a[i].min(b[i]).min(c[i]) > 24.);
+        let key = if wide { (i32::MIN, i32::MIN) } else { cell(a) };
+        let g = buckets.entry(key).or_default();
+        for &index in tri {
+            let i = index as usize;
+            let id = match last[i] {
+                Some((k, id)) if k == key => id,
+                _ => {
+                    let id = g.pos.len() as u32;
+                    g.pos.push(s.pos[i]);
+                    g.nor.push(s.nor[i]);
+                    g.col.push(s.col[i]);
+                    g.uv.push(s.uv[i]);
+                    last[i] = Some((key, id));
+                    id
+                }
+            };
+            g.idx.push(id);
+        }
+    }
+    buckets.into_values().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_tiles_retain_each_street_triangle_and_reuse_vertices() {
+        use sim::{geom::P2, look::Rgb};
+        let mut s = Soup::default();
+        let color = Rgb {
+            r: 0.37,
+            g: 0.46,
+            b: 0.61,
+        };
+        for x in [-10., 5., 95., 206.] {
+            s.ribbon(
+                &[P2::new(x, 1.), P2::new(x + 3., 1.), P2::new(x + 6., 1.)],
+                1.,
+                0.04,
+                color,
+            );
+        }
+        s.ribbon(&[P2::new(-200., 4.), P2::new(300., 4.)], 5., 0., color);
+        let parts = tiles(&s);
+        assert!(parts.len() >= 5);
+        assert!(parts.iter().map(|p| p.pos.len()).sum::<usize>() < s.idx.len());
+        let mut actual: Vec<_> = parts.iter().flat_map(Soup::triangle_list).collect();
+        let mut expected = s.triangle_list();
+        for v in [&mut actual, &mut expected] {
+            v.sort_by_key(|t| t.map(|p| p.map(f32::to_bits)));
+        }
+        assert_eq!(actual, expected);
+    }
     #[test]
     fn tile_wraps_and_full_mip_chain_ends_at_one_texel() {
         for i in -4..14 {

@@ -252,12 +252,17 @@ impl Trail {
 
 #[derive(Resource)]
 pub(super) struct Batch(pub Handle<Mesh>);
+
+#[derive(Component)]
+pub(super) struct Marks;
 pub(super) fn setup(
     mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
 ) {
-    let handle = meshes.add(crate::to_mesh(&Soup::default()));
+    // There is nothing to draw in the menu and on many indoor frames.
+    // Reserve the id without ever uploading a zero-vertex mesh.
+    let handle = meshes.reserve_handle();
     let material = mats.add(StandardMaterial {
         alpha_mode: AlphaMode::Blend,
         unlit: true,
@@ -265,6 +270,8 @@ pub(super) fn setup(
         ..default()
     });
     commands.spawn((
+        Marks,
+        Visibility::Hidden,
         Mesh3d(handle.clone()),
         MeshMaterial3d(material),
         NoFrustumCulling,

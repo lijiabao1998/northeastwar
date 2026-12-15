@@ -100,6 +100,7 @@ pub(super) fn apply(
     skins: Res<Skins>,
     mut actors: Query<(Entity, &mut Live, &SkinnedMesh, &mut Mesh3d, &Visibility)>,
     batch: Res<super::snow::Batch>,
+    mut visible: Single<&mut Visibility, (With<super::snow::Marks>, Without<Live>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     surface: Res<super::snow::Surface>,
     season: Res<crate::SeasonShown>,
@@ -201,10 +202,13 @@ pub(super) fn apply(
             );
         }
     }
-    if let Some(mut mesh) = meshes.get_mut(&batch.0) {
-        if !marks.pos.is_empty() || mesh.count_vertices() > 0 {
-            *mesh = crate::to_mesh(&marks);
-        }
+    if marks.pos.is_empty() {
+        visible.set_if_neq(Visibility::Hidden);
+    } else if !play.paused || **visible == Visibility::Hidden {
+        meshes
+            .insert(batch.0.id(), crate::to_mesh(&marks))
+            .expect("the batch owns its mesh id");
+        visible.set_if_neq(Visibility::Inherited);
     }
 }
 
