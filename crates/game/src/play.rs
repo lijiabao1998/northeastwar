@@ -2838,6 +2838,7 @@ pub fn sync_fx(
 }
 
 pub fn sync_hud(
+    desk: Option<Res<desk::Desk>>,
     tape:Res<take::Tape>,
     play: Res<PlayState>,
     menu: Res<MenuScreen>,
@@ -3174,6 +3175,9 @@ pub fn sync_hud(
                 color.0 = Color::srgb(1., 0.89, 0.59);
             }
         } else if tape.active() && matches!(role, HudRole::RadioFeed | HudRole::Sms) {
+            visible = Visibility::Hidden;
+        }
+        if matches!(role, HudRole::Prompt) && desk.as_deref().is_some_and(|d| d.open) {
             visible = Visibility::Hidden;
         }
         if visible != Visibility::Hidden {

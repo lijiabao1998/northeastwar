@@ -99,7 +99,7 @@ fn spawn(mut commands: Commands, assets: Res<AssetServer>) {
                 border_radius: BorderRadius::all(Val::Px(13.)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.037, 0.077, 0.115, 0.975)),
+            BackgroundColor(Color::srgba(0.037, 0.077, 0.115, 1.0)),
             BorderColor::all(Color::srgba(0.5, 0.68, 0.73, 0.66)),
         ))
         .with_children(|p| {
@@ -326,11 +326,37 @@ fn paint(
         });
         lines[..6].fill(String::new());
         lines[7].clear();
-        lines[0] = "动手中".into();
-        lines[1] = format!("{:.0} %", 100. * job.elapsed / job.plan.task.seconds());
+        let progress = (job.elapsed / job.plan.task.seconds()).clamp(0., 1.);
+        lines[0] = match job.plan.task {
+            Task::Take(_) => "取出",
+            Task::Store(_) => "存入",
+            Task::Sort => "分拣中",
+            Task::Visit => "交谈",
+            Task::Give => "送物",
+            Task::Invite => "同行",
+            Task::Part => "道别",
+            Task::Unfold => "展开车",
+            Task::Ride => "上车",
+            Task::Park => "下车",
+            Task::Cancel => "收手",
+        }
+        .into();
+        if let Task::Store(i) | Task::Take(i) = job.plan.task {
+            lines[1] = GOODS
+                .get(i as usize)
+                .copied()
+                .unwrap_or_default()
+                .to_owned();
+        }
+        lines[3] = format!("{:.0} %", 100. * progress);
         lines[4] = "中断".into();
         lines[10] = "移动或收起可中断".into();
     }
+    let visible: [bool; 8] = std::array::from_fn(|i| !lines[i].is_empty());
+    let progress = s
+        .errands()
+        .job
+        .map(|j| (j.elapsed / j.plan.task.seconds()).clamp(0., 1.));
     desk.filled = filled;
     for (j, mut line) in &mut labels {
         if line.0 != lines[j.0] {
@@ -339,7 +365,12 @@ fn paint(
     }
     for (index, mut bg) in &mut cells {
         let k = index.0;
-        let target = if k < 4 && desk.stock {
+        let target = if k < 4 && progress.is_some() {
+            let lit = (progress.unwrap_or_default() * 4. - k as f32).clamp(0., 1.);
+            Color::srgb(0.1 + lit * 0.11, 0.17 + lit * 0.23, 0.20 + lit * 0.21)
+        } else if !visible[k] {
+            Color::NONE
+        } else if k < 4 && desk.stock {
             if k == desk.selected {
                 Color::srgb(0.47, 0.30, 0.13)
             } else {
