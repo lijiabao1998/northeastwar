@@ -235,37 +235,37 @@ pub(super) struct Streets {
 pub(super) fn setup(mut commands: Commands) {
     commands.insert_resource(Streets::default());
 }
-const OAK: Rgb = Rgb {
+pub(super) const OAK: Rgb = Rgb {
     r: 0.61,
     g: 0.39,
     b: 0.22,
 };
-const WOOD: Rgb = Rgb {
+pub(super) const WOOD: Rgb = Rgb {
     r: 0.34,
     g: 0.23,
     b: 0.18,
 };
-const CYAN: Rgb = Rgb {
+pub(super) const CYAN: Rgb = Rgb {
     r: 0.14,
     g: 0.36,
     b: 0.40,
 };
-const PAPER: Rgb = Rgb {
+pub(super) const PAPER: Rgb = Rgb {
     r: 0.89,
     g: 0.81,
     b: 0.61,
 };
-const COAL: Rgb = Rgb {
+pub(super) const COAL: Rgb = Rgb {
     r: 0.16,
     g: 0.15,
     b: 0.17,
 };
-const RED: Rgb = Rgb {
+pub(super) const RED: Rgb = Rgb {
     r: 0.73,
     g: 0.16,
     b: 0.08,
 };
-const FROST: Rgb = Rgb {
+pub(super) const FROST: Rgb = Rgb {
     r: 0.78,
     g: 0.82,
     b: 0.86,
@@ -462,6 +462,7 @@ pub(super) fn rebuild(
                 .push((pos.sub(dir.mul(0.69)).add(dir.right().mul(0.13)), y));
         }
         goods(&mut g, pos, dir, y, f, i, snow);
+        super::seasons::verge(&mut g,&surface,pos,dir,f,i,snow);
     }
     for id in cache.chunks.drain(..) {
         commands.entity(id).despawn();
@@ -630,6 +631,7 @@ mod tests {
                 0.,
                 Front {
                     day: d,
+                    quarter:0, year:0,cared:false,
                     searched: empty,
                     outage: !power,
                     displaced: d > 1,

@@ -22,6 +22,8 @@ pub mod save;
 pub mod scene;
 pub mod soup;
 pub mod street;
+pub mod district;
+mod homestead;
 pub mod survival;
 pub mod walk;
 

@@ -170,6 +170,7 @@ impl WorldSim {
         if self.can_rest().is_err() {
             return Passed { hours: 0.0, stop: if self.dead { Stop::Dead } else { Stop::NotSafe } };
         }
+        if hours > 0.0 { self.district.rest(); }
         let dt = STEP_H * 3600.0 / TIME_SCALE;
         let mut out = TickOutput::default();
         self.squads.clear();

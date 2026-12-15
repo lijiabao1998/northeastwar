@@ -759,6 +759,7 @@ impl Interior {
         for f in 0..=top_f {
             let base_y = f as f32 * FLOOR_H;
             let floor_top = base_y + 0.08;
+            crate::homestead::floor(&mut m.static_solid,self,f,floor_top,yaw);
             let story_h = if f < top_f { FLOOR_H } else { self.wall_h };
             let front_h = h_for(self.u.right(), story_h);
             let back_h = h_for(self.v, story_h);
@@ -942,6 +943,7 @@ impl Interior {
                         yaw,
                         Rgb { r: 0.56, g: 0.24, b: 0.22 },
                     );
+                    crate::homestead::bedroom(&mut m.static_solid,self,fx,floor_top,yaw);
                 }
             }
         }
@@ -1023,17 +1025,19 @@ impl Interior {
                 InteriorKind::Hotel => if ci == 0 { wood_dark } else { bed_red },
             };
             m.static_solid.boxed(p, floor_h, [c.hw * 2.0, c.h, c.hd * 2.0], yaw, col);
+            crate::homestead::dress(&mut m.static_solid,self,ci,c,floor_h,yaw);
         }
 
         if let Some(st) = self.stove_at {
             m.static_solid.boxed(st, floor_h, [0.68, 0.85, 0.68], yaw, iron_dark);
             m.static_solid.boxed(st, floor_h + 0.85, [0.16, 1.35, 0.16], yaw, iron_dark);
-            m.static_solid.boxed(st, floor_h + 0.18, [0.36, 0.24, 0.72], yaw, Rgb { r: 0.85, g: 0.34, b: 0.12 });
+            m.static_solid.boxed(st, floor_h + 0.18, [0.36, 0.24, 0.72], yaw, if self.stove_fuel_s>0. {Rgb { r: 0.95, g: 0.36, b: 0.10 }}else{iron_dark});
         }
         if let Some(lk) = self.locker_at {
             m.static_solid.boxed(lk, floor_h, [0.95, 1.55, 0.58], yaw, Rgb { r: 0.30, g: 0.40, b: 0.34 });
         }
 
+        crate::homestead::finish(&mut m.static_solid,self,floor_h,yaw);
         m
     }
 

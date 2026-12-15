@@ -9,6 +9,9 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Front {
     pub day: u32,
+    pub quarter: u8,
+    pub year: u32,
+    pub cared: bool,
     pub searched: bool,
     pub outage: bool,
     pub displaced: bool,
@@ -18,6 +21,10 @@ impl Front {
     pub fn read(s: &WorldSim, index: usize) -> Self {
         Self {
             day: day_index(s.hour).min(30),
+            quarter: match crate::clock::date_of(s.hour).0 { 3..=5=>1, 6..=8=>2, 9..=11=>3, _=>0 },
+            year: (day_index(s.hour)/365).min(3),
+            cared: s.people.flats.iter().any(|n| n.at_home() && n.helped>0 && (n.id+index as u32)%5<n.helped.min(3)),
+
             searched: s.doors[index].searched,
             outage: s.blackout,
             displaced: s.alert_stage >= 2,
@@ -77,7 +84,7 @@ mod tests {
         town.blackout = true;
         assert_ne!(start[0], snapshot(&town)[0]);
         let mut previous = 0;
-        for day in [0, 1, 3, 7, 14, 30, 90] {
+        for day in [0, 1, 3, 7, 14, 30, 90, 170, 261, 365, 1095] {
             town.hour = day as f32 * 24. + 13.;
             let saved = to_bytes(&town).unwrap();
             let loaded = from_bytes(&saved).unwrap();

@@ -174,9 +174,11 @@ pub fn install(app: &mut App, interactive: bool) {
 
     if interactive {
         app.add_systems(Startup, setup_audio)
-            .add_systems(Update, (drive_loops, flush_queue));
+            .add_systems(Update, (drive_loops, flush_queue, houses::listen));
     }
 }
+
+mod houses;
 
 fn setup_audio(mut commands: Commands, mut sounds: ResMut<Assets<PcmSound>>) {
     let dir = audio_dir();

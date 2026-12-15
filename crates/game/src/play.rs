@@ -29,6 +29,9 @@ use std::collections::{HashMap, HashSet};
 pub(crate) mod motion;
 mod driver;
 mod living;
+pub(crate) mod desk;
+mod errands;
+mod seasons;
 pub(crate) mod take;
 pub(crate) mod skin;
 pub(crate) mod snow;
@@ -42,6 +45,7 @@ pub enum SpeedAction {
     Set(f32),
     TogglePause,
     ToggleFlashlight,
+    Life,
 }
 
 #[derive(Resource, Default)]
@@ -169,6 +173,7 @@ pub struct InteriorVisualSet {
     pub barricade_back: Option<Entity>,
     pub floor_built: u8,
     pub revision: u32,
+    pub furnished: (bool, bool),
 }
 
 #[derive(Resource, Default)]
@@ -267,10 +272,11 @@ pub fn install(app: &mut App, interactive: bool, combat_shots: bool) {
         .init_resource::<take::Tape>()
         .init_resource::<SpeedActionQueue>()
         .add_systems(Startup, setup_play.after(crate::setup))
-        .add_systems(PostStartup, (skin::setup, snow::setup, living::setup))
-        .add_systems(PostUpdate, (living::rebuild,skin::apply).chain().before(TransformSystems::Propagate));
+        .add_systems(PostStartup, (skin::setup, snow::setup, living::setup, errands::setup))
+        .add_systems(PostUpdate, (living::rebuild,skin::apply,errands::draw).chain().before(TransformSystems::Propagate));
 
     if interactive {
+        desk::install(app);
         app.add_systems(Update, step_play.after(crate::tick).before(crate::follow).before(crate::cut_away))
             .add_systems(Update, (sync_actors, sync_fx, sync_hud, autosave).after(step_play));
     } else if combat_shots {
@@ -1074,7 +1080,7 @@ fn spawn_speed_btn(
             SpeedAction::ToggleFlashlight => {
                 t.insert(FlashlightBtnText);
             }
-            SpeedAction::Set(_) => {}
+            SpeedAction::Set(_) | SpeedAction::Life => {}
         }
     });
 }
@@ -1102,6 +1108,7 @@ fn spawn_hud(commands: &mut Commands, font: Handle<Font>) {
                 spawn_speed_btn(bar, &font, &lbl, SpeedAction::Set(spd), spd);
             }
             spawn_speed_btn(bar, &font, "手电 L: 关", SpeedAction::ToggleFlashlight, -2.0);
+            spawn_speed_btn(bar, &font, "F3 街坊", SpeedAction::Life, -3.0);
         });
     commands.spawn((
         Text::new(""),
@@ -1285,11 +1292,12 @@ pub fn step_play(
     mut player: Single<(&mut Player, &mut Transform, &mut Mesh3d)>,
     soot_q: Query<Entity, With<SootMark>>,
     mut tape:ResMut<take::Tape>,
-    (menu, mut audio_q, mut audio_state, mut speed_q, mut map, scenario): (
+    (menu, mut audio_q, mut audio_state, mut speed_q, mut desk, mut map, scenario): (
         Res<MenuScreen>,
         ResMut<AudioQueue>,
         ResMut<AudioState>,
         ResMut<SpeedActionQueue>,
+        ResMut<desk::Desk>,
         Option<ResMut<crate::map_ui::TacticalMap>>,
         Option<Res<crate::menu_ui::StartScenario>>,
     ),
@@ -1323,6 +1331,7 @@ pub fn step_play(
     // Drain HUD speed bar clicks first so click_cooldown suppresses accidental firing on click.
     for action in speed_q.actions.drain(..) {
         match action {
+            SpeedAction::Life => {},
             SpeedAction::Set(s) => {
                 clock.speed = s;
                 play.paused = false;
@@ -1464,7 +1473,7 @@ pub fn step_play(
     let over_speed_bar = window
         .cursor_position()
         .is_some_and(|p| p.x >= 20.0 && p.x <= 555.0 && p.y >= 68.0 && p.y <= 106.0);
-    let allow_mouse = !map_open && play.click_cooldown <= 0.0 && speed_q.hovered == 0 && !over_speed_bar;
+    let allow_mouse = !desk.block && !map_open && play.click_cooldown <= 0.0 && speed_q.hovered == 0 && !over_speed_bar;
     let map_militia_cmd = map.as_mut().and_then(|m| m.pending_militia_order.take());
     let frame_dt = time.delta_secs().clamp(0.0, 0.1);
 
@@ -1505,6 +1514,7 @@ pub fn step_play(
         0
     };
     let input = sim::survival::SimInput {
+        errand: desk.request.take(),
         wish_move: wish,
         sprinting: !map_open && (keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight)),
         interact_held: !map_open && keys.pressed(KeyCode::KeyE),
@@ -1969,10 +1979,11 @@ pub fn sync_actors(
                     0
                 };
                 let want_rev = intr.revision;
+                let furnished = (intr.loots.first().is_some_and(|l| l.searched), intr.stove_fuel_s > 0.);
                 let stale = iv
                     .spawned
                     .get(&active_idx)
-                    .is_none_or(|v| v.floor_built != want_floor || v.revision != want_rev);
+                    .is_none_or(|v| v.floor_built != want_floor || v.revision != want_rev || v.furnished != furnished);
                 if stale {
                     if let Some(old) = iv.spawned.remove(&active_idx) {
                         commands.entity(old.static_solid).despawn();
@@ -2024,6 +2035,7 @@ pub fn sync_actors(
                             barricade_back,
                             floor_built: want_floor,
                             revision: want_rev,
+                            furnished,
                         },
                     );
                 }
@@ -2081,7 +2093,7 @@ pub fn sync_actors(
                     }
                 }
                 for loot in &intr.loots {
-                    if !loot.searched {
+                    if !loot.searched || play.sim.district.shelf(sim::district::Place::Shelf(idx,active_intr_floor,loot.id)).is_some_and(|items|items.iter().any(|&n|n>0)) {
                         let tf = Transform::from_xyz(loot.at.x, 0.08, -loot.at.y).with_scale(Vec3::splat(0.42));
                         upsert_pooled(&mut commands, &mut pools.room_loots, &mut pool_q, loot.id, atlas.ring_mesh.clone(), &atlas.ring_mat, tf, &mut seen_loots);
                     }
@@ -2096,7 +2108,7 @@ pub fn sync_actors(
             } else if let Some(fl) = intr.floors.get(active_intr_floor as usize) {
                 let fy = active_intr_floor as f32 * FLOOR_H + 0.08;
                 for loot in &fl.loots {
-                    if !loot.searched {
+                    if !loot.searched || play.sim.district.shelf(sim::district::Place::Shelf(idx,active_intr_floor,loot.id)).is_some_and(|items|items.iter().any(|&n|n>0)) {
                         let tf = Transform::from_xyz(loot.at.x, fy, -loot.at.y).with_scale(Vec3::splat(0.42));
                         upsert_pooled(&mut commands, &mut pools.room_loots, &mut pool_q, loot.id + active_intr_floor as u32 * 1_000_000, atlas.ring_mesh.clone(), &atlas.ring_mat, tf, &mut seen_loots);
                     }
@@ -2104,18 +2116,42 @@ pub fn sync_actors(
             }
             // The neighbours, each in their flat on their floor of the home building.
             if Some(idx) == play.sim.home_index() {
-                for (id, floor, at) in play.sim.neighbours_shown() {
-                    if floor != active_intr_floor {
-                        continue;
-                    }
-                    let variant = 10 + (id % 5) as u8;
-                    if let Some(h) = atlas.meshes.get(&AtlasKey { role: Role::Civilian, variant, anim: AnimState::Idle, frame: 0 }) {
-                        // Turned towards the stairs, where you come up.
-                        let st = intr.stairwell_world();
-                        let facing = (st.y - at.y).atan2(st.x - at.x);
-                        let tf = Transform::from_xyz(at.x, floor as f32 * FLOOR_H + 0.07, -at.y)
-                            .with_rotation(Quat::from_rotation_y(facing + std::f32::consts::FRAC_PI_2));
-                        upsert_pooled(&mut commands, &mut pools.room_npcs, &mut pool_q, id, h.clone(), &mats.matte, tf, &mut seen);
+                // Family members keep their own place while the representative is away.
+                let hour=sim::clock::time_of_day(play.sim.hour);
+                if play.sim.assault_over {
+                    for n in play.sim.people.flats.iter().filter(|n|n.at_home()&&n.floor==active_intr_floor) {
+                        let Some(anchor)=play.sim.neighbour_at(n) else{continue};
+                        let size=n.household.people().saturating_sub(n.man_taken as u8);
+                        let cold=n.cold_days>0. || n.heat_days<0.5;
+                        for member in 0..size {
+                            if member==0 && play.sim.district.away(n.id){continue}
+                            let id=sim::people::NPC_BASE+n.id+u32::from(member)*10_000;
+                            let seed=(n.id*11+u32::from(member)) as f32;
+                            let t=play.sim.sim_time;
+                            let shift=if cold || !(6.0..21.0).contains(&hour) {0.0}else{0.21*(t*0.44+seed).sin()};
+                            let at=if member==0 {anchor}else{
+                                let side=if member==1 {-1.}else{1.};
+                                let delta=intr.v.mul((0.87+shift)*side);
+                                let p=anchor.add(delta);
+                                if !intr.is_slab_intact(n.floor,p)||intr.step_inside_floor(p,0.24,n.floor).dist(p)>0.04 {continue}
+                                p
+                            };
+                            if !intr.is_slab_intact(n.floor,at){continue}
+                            let variant=10+(id.wrapping_add(u32::from(member))%5) as u8;
+                            let anim=AnimState::Idle;
+                            let pace=if n.household.old() || cold{1.16}else{2.07};
+                            let frame=((t*pace+seed) as u32 % motion::frames(anim) as u32) as u8;
+                            if let Some(h)=atlas.meshes.get(&AtlasKey{role:Role::Civilian,variant,anim,frame}) {
+                                let focus=if at.dist(play.sim.player_at)<2.5 {play.sim.player_at}
+                                    else if member!=0 {anchor}else{intr.stairwell_world()};
+                                let d=focus.sub(at);
+                                let facing=d.y.atan2(d.x)+0.13*(t*0.51+seed).sin();
+                                let tf=Transform::from_xyz(at.x,n.floor as f32*FLOOR_H+0.07,-at.y)
+                                    .with_rotation(Quat::from_rotation_y(facing+std::f32::consts::FRAC_PI_2))
+                                    .with_scale(Vec3::splat(if member==2{0.78}else if n.household.old(){0.935}else{1.}));
+                                upsert_pooled(&mut commands,&mut pools.room_npcs,&mut pool_q,id,h.clone(),&mats.matte,tf,&mut seen);
+                            }
+                        }
                     }
                 }
             }
@@ -2123,6 +2159,22 @@ pub fn sync_actors(
                 let st = intr.stairwell_world();
                 stair_tf = Some(Transform::from_xyz(st.x, active_intr_floor as f32 * FLOOR_H + 0.08, -st.y).with_scale(Vec3::splat(0.55)));
             }
+        }
+    }
+    for c in play.sim.district.players.iter().filter_map(|p|p.friend.as_ref()) {
+        if c.now.room!=play.sim.active_interior || c.now.floor!=play.sim.player_floor {continue}
+        let id=sim::people::NPC_BASE+c.id;
+        let variant=10+(id%5) as u8;
+        let (anim,phase)=if c.pace>0.05 {(AnimState::Walk,c.phase)}
+            else {(AnimState::Idle,(play.sim.sim_time*1.35).rem_euclid(std::f32::consts::TAU))};
+        let frame=(phase/std::f32::consts::TAU*motion::frames(anim) as f32) as u8 % motion::frames(anim);
+        if let Some(h)=atlas.meshes.get(&AtlasKey{role:Role::Civilian,variant,anim,frame}) {
+            let p=c.now.at;
+            let y=if c.now.room.is_some(){c.now.floor as f32*FLOOR_H+0.07}else{surface.at(p)};
+            let old=play.sim.people.flats.iter().any(|n| n.id==c.id && n.household.old());
+            let tf=Transform::from_xyz(p.x,y,-p.y).with_rotation(Quat::from_rotation_y(c.yaw+std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(if old{0.935}else{1.}));
+            upsert_pooled(&mut commands,&mut pools.room_npcs,&mut pool_q,id,h.clone(),&mats.matte,tf,&mut seen);
         }
     }
     // The morning market's sellers out on the street, each behind a table,
