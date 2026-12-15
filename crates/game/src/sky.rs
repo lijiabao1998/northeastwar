@@ -149,10 +149,10 @@ pub fn apply(
         light.color = Color::srgb(0.62, 0.72, 0.95);
         light.illuminance = 0.6;
     }
-    let day_sky = Color::srgb(0.62, 0.74, 0.92);
+    let day_sky = Color::srgb(0.70, 0.81, 0.98);
     let night_sky = Color::srgb(0.30, 0.38, 0.62);
     ambient.color = day_sky.mix(&night_sky, dark);
-    ambient.brightness = 1_400.0 * (1.6f32 / 1_400.0).powf(dark);
+    ambient.brightness = 2_100.0 * (1.6f32 / 2_100.0).powf(dark);
     exposure.ev100 = 10.7 - 6.3 * dark;
     clear.0 = Color::srgb(0.56, 0.68, 0.84).mix(&Color::srgb(0.015, 0.02, 0.05), dark);
     // Under rain cloud the sun is a fifth as bright and casts almost no shadow; the

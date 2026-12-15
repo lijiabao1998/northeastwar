@@ -263,7 +263,14 @@ pub fn build(b: &Building, dress: Dress, pal: &Palette) -> Built {
                 }
                 let lit = hash01(b.id, 5000 + key) < 0.42;
                 let target = if lit { &mut out.lit } else { &mut out.glass };
-                piece_on(target, a, dir, outw, cx - w, cx + w, s, h, 0.15, glass);
+                // Vary reflected sky and drawn blinds by flat, independent of the night light.
+                let fade = hash01(b.id, 54000 + key);
+                let pane = if fade < 0.35 {
+                    glass.mix(pal.get("asphalt"), 0.44)
+                } else {
+                    glass.mix(frame, 0.35 * (fade - 0.35))
+                };
+                piece_on(target, a, dir, outw, cx - w, cx + w, s, h, 0.15, pane);
                 // Glazing bars and snow-capped sill.
                 piece_on(&mut out.solid, a, dir, outw, cx - 0.035, cx + 0.035, s, h, 0.17, frame);
                 let trans_h = s + (h - s) * 0.65;
