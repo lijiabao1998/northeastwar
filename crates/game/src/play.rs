@@ -2799,7 +2799,7 @@ pub fn sync_hud(
 ) {
     let s = &play.sim;
     let active = play.started && *menu == MenuScreen::Playing;
-    let show_speed = interactive.play && active && !s.dead && !s.sleeping && !s.passing;
+    let show_speed = interactive.play && active && !s.dead && !s.sleeping && !s.passing && !tape.active();
     for mut v in &mut speed_bar_q {
         v.set_if_neq(if show_speed { Visibility::Inherited } else { Visibility::Hidden });
     }
@@ -3115,14 +3115,14 @@ pub fn sync_hud(
                 }
             }
         }
-        if active && (tape.active() || !tape.notice.is_empty()) {
-            if matches!(role,HudRole::Prompt) {
-                text.0=if !tape.active() {tape.notice.to_owned()} else {"动作回看  ·  P 定格  ·  ← → 半秒  ·  滚轮变焦  ·  F9 返回".to_owned()};
-                visible=Visibility::Inherited;
-                color.0=Color::srgb(1.,0.89,0.59);
-            } else if matches!(role,HudRole::RadioFeed | HudRole::Sms) && tape.active(){
-                visible=Visibility::Hidden;
+        if active && matches!(role, HudRole::Prompt) {
+            if let Some(cue) = tape.caption(false, false) {
+                text.0 = cue.to_owned();
+                visible = Visibility::Inherited;
+                color.0 = Color::srgb(1., 0.89, 0.59);
             }
+        } else if tape.active() && matches!(role, HudRole::RadioFeed | HudRole::Sms) {
+            visible = Visibility::Hidden;
         }
         if visible != Visibility::Hidden {
             if shown.0 != text.0 {

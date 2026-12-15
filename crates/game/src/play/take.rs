@@ -34,6 +34,23 @@ impl Tape {
     pub fn active(&self) -> bool {
         self.cursor.is_some()
     }
+    // Menus own the space above the phone controls. The ordinary clock
+    // controls have different semantics from the review transport.
+    pub fn caption(&self, phone: bool, obscured: bool) -> Option<&'static str> {
+        if obscured {
+            return None;
+        }
+        if !self.active() {
+            return (!self.notice.is_empty()).then_some(self.notice);
+        }
+        Some(if phone {
+            "动作回看  ·  更多 → 回看 退出"
+        } else if self.stopped {
+            "已定格  ·  P 继续回看  ·  ← → 半秒  ·  F9 返回"
+        } else {
+            "动作回看  ·  P 定格  ·  ← → 半秒  ·  滚轮变焦  ·  F9 返回"
+        })
+    }
     pub(super) fn record(&mut self, s: Sample) {
         if self.active() {
             return;
@@ -192,6 +209,22 @@ mod tests {
                 rot: Mat3::IDENTITY.to_cols_array_2d(),
             }; rig::BONES],
         }
+    }
+    #[test]
+    fn review_text_yields_to_the_drawer_and_distinguishes_a_still_frame() {
+        let mut tape = Tape::default();
+        assert_eq!(tape.caption(false, false), None);
+        tape.announce("跟拍开启");
+        assert_eq!(tape.caption(true, true), None);
+        tape.record(sample(0., 0.));
+        tape.record(sample(0.4, 0.2));
+        assert!(tape.begin(false, P2::default()));
+        assert_eq!(tape.caption(true, true), None);
+        assert!(tape.caption(true, false).unwrap().contains("更多"));
+        let playing = tape.caption(false, false);
+        tape.stopped = true;
+        assert_ne!(tape.caption(false, false), playing);
+        assert!(tape.caption(false, false).unwrap().contains("继续回看"));
     }
     #[test]
     fn capped_review_can_pause_seek_exit_and_never_replays_an_old_run() {
