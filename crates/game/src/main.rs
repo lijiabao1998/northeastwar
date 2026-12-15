@@ -481,7 +481,7 @@ fn spawn_town(commands: &mut Commands, scene: &sim::scene::Scene, season: &sim::
             ));
         }
     }
-    for chunk in scene.props.chunks(120.0) {
+    for chunk in scene.props.chunks(54.0) {
         commands.spawn((Mesh3d(meshes.add(patina::plain(&chunk))), MeshMaterial3d(m.matte.clone()), TownMesh));
     }
     if scene.glass.triangles() > 0 {
@@ -582,9 +582,10 @@ pub fn set_zoom(projection: &mut Projection, zoom: f32) {
     }
 }
 
-fn follow(player: Single<&Transform, (With<Player>, Without<Eye>)>, mut eye: Single<(&Eye, &mut Transform)>) {
+fn follow(tape:Res<play::take::Tape>, player: Single<&Transform, (With<Player>, Without<Eye>)>, mut eye: Single<(&Eye, &mut Transform)>) {
     let (eye_c, eye_tf) = &mut *eye;
-    let target = player.translation + Vec3::new(eye_c.cam_pan.x, 1.0, -eye_c.cam_pan.y);
+    let offset=eye_c.cam_pan.add(tape.lead);
+    let target = player.translation + Vec3::new(offset.x, 1.0, -offset.y);
     let next = Transform::from_translation(target + EYE_OFFSET).looking_at(target, Vec3::Y);
     if eye_tf.translation != next.translation || eye_tf.rotation != next.rotation {
         eye_tf.translation = next.translation;

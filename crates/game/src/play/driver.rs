@@ -53,12 +53,12 @@ pub(crate) struct Driver {
 /// Closed form underdamped response to a held target. Stable even when a
 /// snapshot spans several frames. Both displacement and velocity survive a turn.
 #[derive(Default)]
-struct Spring {
+pub(super) struct Spring {
     x: f32,
     v: f32,
 }
 impl Spring {
-    fn follow(&mut self, target: f32, dt: f32, rate: f32) -> f32 {
+    pub(super) fn follow(&mut self, target: f32, dt: f32, rate: f32) -> f32 {
         let a = self.x - target;
         let b = a + self.v / rate;
         let (s, c) = (dt * rate).sin_cos();

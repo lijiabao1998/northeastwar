@@ -150,3 +150,42 @@ mod tests {
         }
     }
 }
+
+/// Reach with one free hand. Blend the wrist in chest coordinates before
+/// solving, preserving both segment lengths during approach and release.
+pub fn brace(frames: &mut [Frame; BONES], left: bool, target: [f32; 3], weight: f32) {
+    if weight <= 0. {
+        return;
+    }
+    let chest = frames[3];
+    let start = if left { 12 } else { 15 };
+    let mut wrist = frames[start + 2];
+    let local = |world: [f32; 3]| {
+        let v: [f32; 3] = std::array::from_fn(|i| world[i] - chest.pos[i]);
+        std::array::from_fn(|i| (0..3).map(|j| v[j] * chest.rot[j][i]).sum::<f32>())
+    };
+    wrist.pos = local(std::array::from_fn(|i| {
+        wrist.pos[i] + (target[i] - wrist.pos[i]) * weight.clamp(0., 1.)
+    }));
+    wrist.rot = Frame::root().rot;
+    let (a, b, c) = arm_frames(chest, local(frames[start].pos), wrist);
+    frames[start..start + 3].copy_from_slice(&[a, b, c]);
+}
+
+#[test]
+fn touching_a_wall_does_not_stretch_the_arm_or_shift_the_feet() {
+    let pose = super::pose(super::AnimState::Idle, 0., 0., 0.);
+    let mut f = joints(&FigureOpts::default(), &pose);
+    let feet = [f[8].pos, f[11].pos];
+    for w in [0.2, 0.55, 1.] {
+        brace(&mut f, true, [1.2, 1.2, 0.3], w);
+        for (j, len) in [(12, 0.27), (13, 0.26)] {
+            let d = (0..3)
+                .map(|i| (f[j].pos[i] - f[j + 1].pos[i]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            assert!((d - len).abs() < 0.001);
+        }
+        assert_eq!(feet, [f[8].pos, f[11].pos]);
+    }
+}

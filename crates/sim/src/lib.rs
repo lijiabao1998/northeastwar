@@ -21,6 +21,7 @@ pub mod routine;
 pub mod save;
 pub mod scene;
 pub mod soup;
+pub mod street;
 pub mod survival;
 pub mod walk;
 
