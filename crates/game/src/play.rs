@@ -1715,8 +1715,8 @@ fn upsert_pooled(
     seen.insert(key);
     if let Some(&e) = map.get(&key) {
         if let Ok((mut t, mut m, mut v)) = pool_q.get_mut(e) {
-            *t = tf;
-            *v = Visibility::Inherited;
+            t.set_if_neq(tf);
+            v.set_if_neq(Visibility::Inherited);
             if m.0 != mesh_h {
                 m.0 = mesh_h;
             }
@@ -1757,8 +1757,8 @@ fn upsert_slot(
     if let Some(tf) = active_tf {
         if let Some(e) = *slot {
             if let Ok((mut t, mut m, mut v)) = pool_q.get_mut(e) {
-                *t = tf;
-                *v = Visibility::Inherited;
+                t.set_if_neq(tf);
+                v.set_if_neq(Visibility::Inherited);
                 if m.0 != mesh_h {
                     m.0 = mesh_h;
                 }
@@ -1819,12 +1819,20 @@ pub fn sync_actors(
 ) {
     for (pa, mut tf, mut vis, mut mesh) in &mut peds {
         let Some(ped) = play.sim.pedestrians.get(pa.idx) else { continue };
-        *vis = if ped.hidden { Visibility::Hidden } else { Visibility::Inherited };
         if ped.hidden {
+            vis.set_if_neq(Visibility::Hidden);
             continue;
         }
-        tf.translation = Vec3::new(ped.at.x, surface.at(ped.at), -ped.at.y);
-        tf.rotation = Quat::from_rotation_y(ped.facing + std::f32::consts::FRAC_PI_2);
+        let visible_again = vis.set_if_neq(Visibility::Inherited);
+        if surface.is_changed() || tf.is_added() || visible_again
+            || tf.translation.x != ped.at.x || tf.translation.z != -ped.at.y
+        {
+            tf.translation = Vec3::new(ped.at.x, surface.at(ped.at), -ped.at.y);
+        }
+        let rotation = Quat::from_rotation_y(ped.facing + std::f32::consts::FRAC_PI_2);
+        if tf.rotation != rotation {
+            tf.rotation = rotation;
+        }
         let anim = if play.sim.alert_stage >= 2 { AnimState::Run } else { AnimState::Walk };
         let variant = 10 + (pa.idx % 5) as u8;
         let actor = motion::Actor { state: anim, speed: 0.0, phase: ped.phase, low: false, vault: 0.0 };
@@ -2302,7 +2310,14 @@ pub fn sync_actors(
                 let side = if tr.id % 2 == 0 { 0.14 } else { -0.14 };
             let perp = P2::new(-tr.dir.y, tr.dir.x);
             let pos = tr.at.add(perp.mul(side));
-            let tf = Transform::from_xyz(pos.x, surface.at(pos) + 0.009, -pos.y)
+            // Footprints fade in place. Reuse the exact sample only while
+            // both the terrain and the track match, including after load.
+            let height = pools.tracks.get(&tr.id)
+                .and_then(|&e| pool_q.get(e).ok())
+                .filter(|(tf, mesh, _)| !surface.is_changed() && mesh.0 == atlas.track_mesh
+                    && tf.translation.x == pos.x && tf.translation.z == -pos.y)
+                .map_or_else(|| surface.at(pos) + 0.009, |(tf, _, _)| tf.translation.y);
+            let tf = Transform::from_xyz(pos.x, height, -pos.y)
                 .with_rotation(Quat::from_rotation_y(yaw + std::f32::consts::FRAC_PI_2))
                 .with_scale(Vec3::new(fade, 1.0, fade));
             upsert_pooled(&mut commands, &mut pools.tracks, &mut pool_q, tr.id, atlas.track_mesh.clone(), &mats.matte, tf, &mut seen);
@@ -2421,8 +2436,8 @@ pub fn sync_actors(
         let idx = barricade_mesh_idx(b.kind);
         if bi < pools.barricades.len() && pools.barricades[bi].1 == b.kind {
             if let Ok((mut t, _, mut v)) = pool_q.get_mut(pools.barricades[bi].0) {
-                *t = tf;
-                *v = Visibility::Inherited;
+                t.set_if_neq(tf);
+                v.set_if_neq(Visibility::Inherited);
             }
             continue;
         }
@@ -2747,42 +2762,52 @@ pub fn sync_hud(
     let active = play.started && *menu == MenuScreen::Playing;
     let show_speed = interactive.play && active && !s.dead && !s.sleeping && !s.passing;
     for mut v in &mut speed_bar_q {
-        *v = if show_speed { Visibility::Inherited } else { Visibility::Hidden };
+        v.set_if_neq(if show_speed { Visibility::Inherited } else { Visibility::Hidden });
     }
     if show_speed {
         for (btn, mut bg) in &mut speed_btns {
+            let next;
             if (btn.0 + 2.0).abs() < 0.01 {
-                bg.0 = if s.flashlight_on {
+                next = if s.flashlight_on {
                     Color::srgba(0.24, 0.50, 0.78, 0.94)
                 } else {
                     Color::srgba(0.05, 0.08, 0.13, 0.82)
                 };
             } else if btn.0 < 0.0 {
-                bg.0 = if play.paused {
+                next = if play.paused {
                     Color::srgba(0.72, 0.24, 0.16, 0.94)
                 } else {
                     Color::srgba(0.14, 0.36, 0.64, 0.92)
                 };
             } else if btn.0 == 0.0 {
-                bg.0 = Color::srgba(0.14, 0.24, 0.34, 0.88);
+                next = Color::srgba(0.14, 0.24, 0.34, 0.88);
             } else if !play.paused && (btn.0 - clock.speed).abs() < 0.1 {
-                bg.0 = Color::srgba(0.66, 0.20, 0.14, 0.94);
+                next = Color::srgba(0.66, 0.20, 0.14, 0.94);
             } else {
-                bg.0 = Color::srgba(0.05, 0.08, 0.13, 0.82);
+                next = Color::srgba(0.05, 0.08, 0.13, 0.82);
             }
+            if bg.0 != next { bg.0 = next; }
         }
         for mut pt in &mut pause_txt {
-            pt.0 = if play.paused {
+            let next: String = if play.paused {
                 "⏸ 已暂停 | P/Space 继续".into()
             } else {
                 "蓝方 BLUE | 暂停 P".into()
             };
+            if pt.0 != next { pt.0 = next; }
         }
         for mut ft in &mut fl_txt {
-            ft.0 = if s.flashlight_on { "手电 L: 开" } else { "手电 L: 关" }.into();
+            let next = if s.flashlight_on { "手电 L: 开" } else { "手电 L: 关" };
+            if ft.0 != next { ft.0 = next.into(); }
         }
     }
-    for (role, mut text, mut color, mut vis) in &mut q {
+    // Bevy re-shapes every changed Text. Compute the display value first
+    // and leave the component untouched while its glyphs stay the same.
+    for (role, mut shown, mut ink, mut visibility) in &mut q {
+        let mut text = Text::default();
+        let mut color = TextColor(ink.0);
+        let mut visible = Visibility::Hidden;
+        let vis = &mut visible;
         match role {
             HudRole::Objective => {
                 *vis = if active && !s.dead && !s.sleeping && !s.passing { Visibility::Inherited } else { Visibility::Hidden };
@@ -2894,6 +2919,7 @@ pub fn sync_hud(
                 };
             }
             HudRole::Notice => {
+                let meter;
                 let msg = if s.tank_lock_warning {
                     "警告！俄军坦克主炮锁定你！快横向撤离或防楼板塌陷！"
                 } else if s.under_fire_for > 0.0 {
@@ -2914,9 +2940,8 @@ pub fn sync_hud(
                     let bars = (s.notice * 5.0).ceil() as usize;
                     let on = "▮".repeat(bars.min(5));
                     let off = "▯".repeat(5 - bars.min(5));
-                    text.0 = format!("有人在往这边看  {on}{off}");
-                    *vis = if active { Visibility::Inherited } else { Visibility::Hidden };
-                    continue;
+                    meter = format!("有人在往这边看  {on}{off}");
+                    meter.as_str()
                 } else {
                     ""
                 };
@@ -3051,5 +3076,14 @@ pub fn sync_hud(
                 }
             }
         }
+        if visible != Visibility::Hidden {
+            if shown.0 != text.0 {
+                shown.0 = text.0;
+            }
+            if ink.0 != color.0 {
+                ink.0 = color.0;
+            }
+        }
+        visibility.set_if_neq(visible);
     }
 }
