@@ -13,6 +13,7 @@ pub type Stock = [u32; 4];
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Place {
     Shelf(usize, u8, u32),
+    Chiller(usize),
     Cupboard(usize),
     Flat(u32),
     Bicycle,
@@ -183,6 +184,19 @@ pub fn shelves(r: &Interior, f: u8) -> &[RoomLoot] {
         r.floors.get(f as usize).map_or(&[], |v| v.loots.as_slice())
     }
 }
+/// The enamel cabinet on the other side of the sales floor. Anchor
+/// the action to its handle, outside the solid furniture footprint.
+pub fn fridge_handle(r: &Interior) -> Option<P2> {
+    use crate::interior::InteriorKind::*;
+    if !matches!(r.kind, Food | Drink | Shop | Pharmacy) || r.loots.is_empty() {
+        return None;
+    }
+    let b = r.colliders.get(1)?;
+    Some(r.to_world(b.cx - b.cx.signum() * (b.hw + 0.10), b.cy - b.hd * 0.74))
+}
+fn fridge_present(r: &Interior) -> bool {
+    fridge_handle(r).is_some()
+}
 pub(crate) fn can_reach(r: &Interior, a: P2, b: P2, f: u8) -> bool {
     if a.dist(b) > 2.28 || !r.contains(a) || !r.is_slab_intact(f, b) {
         return false;
@@ -279,6 +293,31 @@ impl WorldSim {
                     }
                 }
             }
+            if f == 0 {
+                let key = Place::Chiller(i);
+                let present = fridge_present(r);
+                let stock = self.district.shelf(key);
+                if let Some(handle) = fridge_handle(r).filter(|&p| can_reach(r, a, p, 0)) {
+                    // When a cabinet is dismantled, its contents remain available at its foot.
+                    if present || stock.is_some_and(|v| v.iter().any(|&n| n != 0)) {
+                        let mut stop = Stop::new(
+                            key,
+                            handle,
+                            if present {
+                                "冷藏柜"
+                            } else {
+                                "冷柜留下的包裹"
+                            },
+                            r.loots[0].searched.then(|| stock.unwrap_or_default()),
+                        );
+                        if stop.stock.is_none() {
+                            stop.options.push((Task::Sort, "开柜分拣"));
+                            stop.note = "前厅与冷柜只分拣一次 · 饮水留在冷柜".into();
+                        }
+                        v.push(stop);
+                    }
+                }
+            }
             for l in shelves(r, f) {
                 if !can_reach(r, a, l.at, f) || self.floor_is_lived_in(i, f, l.at).is_some() {
                     continue;
@@ -290,7 +329,15 @@ impl WorldSim {
                 let mut stop = Stop::new(key, l.at, l.label.to_string(), stock);
                 if stock.is_none() {
                     stop.options.push((Task::Sort, "开柜分拣"));
-                    stop.note = "取放口粮、饮水、煤、绷带 · 其余随身".into();
+                    stop.note = if f == 0
+                        && r.loots.first().is_some_and(|first| first.id == l.id)
+                        && fridge_present(r)
+                    {
+                        "饮水和部分口粮存到冷柜 · 其余物品分拣"
+                    } else {
+                        "取放口粮、饮水、煤、绷带 · 其余随身"
+                    }
+                    .into();
                 } else {
                     stop.note = "这里留下的东西可以回来取".into()
                 }
@@ -350,6 +397,15 @@ impl WorldSim {
         use Task::*;
         let id = self.life_seat();
         match (t, s.key) {
+            (Sort, Place::Chiller(i)) => {
+                // Resolve both access points through the existing one-shot roll.
+                let first = &self.interiors[i].loots[0];
+                if first.searched || !fridge_present(&self.interiors[i]) {
+                    return false;
+                }
+                let shelf = Stop::new(Place::Shelf(i, 0, first.id), first.at, "", None);
+                return self.perform_errand(&shelf, Sort);
+            }
             (Sort, Place::Shelf(i, f, key)) => {
                 let Some(li) = shelves(&self.interiors[i], f)
                     .iter()
@@ -364,6 +420,16 @@ impl WorldSim {
                     stock[j] = stock[j].saturating_sub(before[j])
                 }
                 self.set_basket(before);
+                if f == 0 && li == 0 && fridge_present(&self.interiors[i]) {
+                    // A single allocation regardless of which person opened which door.
+                    let cold = [stock[0] / 2, stock[1], 0, 0];
+                    stock[0] -= cold[0];
+                    stock[1] = 0;
+                    self.district.bins.push(Bin {
+                        key: Place::Chiller(i),
+                        stock: cold,
+                    });
+                }
                 self.district.bins.push(Bin { key: s.key, stock });
             }
             (Take(index) | Store(index), _) => {
@@ -388,7 +454,7 @@ impl WorldSim {
                         let c = &mut self.interiors[i].stash;
                         [c.food, c.water, c.coal, c.bandage] = stock;
                     }
-                    Place::Shelf(..) => {
+                    Place::Shelf(..) | Place::Chiller(_) => {
                         if let Some(b) = self.district.bins.iter_mut().find(|b| b.key == s.key) {
                             b.stock = stock
                         } else {
@@ -804,6 +870,61 @@ mod tests {
             Plan {
                 task: Task::Take(0),
                 ..op
+            }
+        ));
+    }
+    #[test]
+    fn the_fridge_and_counter_share_one_roll_and_keep_separate_stock() {
+        let (mut s, g) = town();
+        let i = 358;
+        let r = &s.interiors[i];
+        let handle = fridge_handle(r).unwrap();
+        let front = Place::Shelf(i, 0, r.loots[0].id);
+        let cooler = Place::Chiller(i);
+        s.active_interior = Some(i);
+        s.player_at = r.step_inside(handle.sub(r.u.mul(0.47)), 0.35);
+        let mut quick = s.clone();
+        let before = s.basket();
+        quick.collect_room(i, 0, 0);
+        let plan = Plan {
+            place: cooler,
+            task: Task::Sort,
+        };
+        assert!(action(&mut s, &g, plan));
+        assert!(!action(&mut s, &g, plan));
+        let warm = s.district.shelf(front).unwrap();
+        let cold = s.district.shelf(cooler).unwrap();
+        assert_eq!(warm[1], 0);
+        assert!(cold[1] > 0);
+        for j in 0..4 {
+            assert_eq!(before[j] + warm[j] + cold[j], quick.basket()[j]);
+        }
+        assert!(action(
+            &mut s,
+            &g,
+            Plan {
+                place: cooler,
+                task: Task::Take(1)
+            }
+        ));
+        let mut s = from_bytes(&to_bytes(&s).unwrap()).unwrap();
+        assert_eq!(s.district.shelf(cooler).unwrap()[1], cold[1] - 1);
+        assert_eq!(s.district.shelf(front), Some(warm));
+        s.player_at = s.interiors[i].loots[0].at;
+        assert!(!action(
+            &mut s,
+            &g,
+            Plan {
+                place: front,
+                task: Task::Sort
+            }
+        ));
+        assert!(!action(
+            &mut s,
+            &g,
+            Plan {
+                place: cooler,
+                task: Task::Store(1)
             }
         ));
     }

@@ -2098,7 +2098,14 @@ pub fn sync_actors(
                         upsert_pooled(&mut commands, &mut pools.room_loots, &mut pool_q, loot.id, atlas.ring_mesh.clone(), &atlas.ring_mat, tf, &mut seen_loots);
                     }
                 }
-                if let Some(lk) = intr.locker_at {
+                if let Some(at)=sim::district::fridge_handle(intr) {
+                     let stored=play.sim.district.shelf(sim::district::Place::Chiller(idx)).is_some_and(|items|items.iter().any(|&n|n>0));
+                     if stored || (!intr.loots[0].searched) {
+                         let tf=Transform::from_xyz(at.x,0.145,-at.y).with_scale(Vec3::splat(0.38));
+                         upsert_pooled(&mut commands,&mut pools.room_loots,&mut pool_q,1_900_000 + idx as u32,atlas.ring_mesh.clone(),&atlas.ring_mat,tf,&mut seen_loots);
+                     }
+                 }
+                 if let Some(lk) = intr.locker_at {
                     let st = &intr.stash;
                     if st.food + st.water + st.bandage + st.warmer + st.ammo + st.scrap + st.coal > 0 {
                         let tf = Transform::from_xyz(lk.x, 0.08, -lk.y).with_scale(Vec3::splat(0.46));

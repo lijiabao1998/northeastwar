@@ -292,7 +292,9 @@ fn paint(
             }
             desk.stock = true;
             let item = desk.selected;
-            lines[9] = if spot.key == Place::Bicycle {
+            lines[9] = if matches!(spot.key, Place::Chiller(_)) {
+                "冷柜 / 随身    点选物品，再取放".into()
+            } else if spot.key == Place::Bicycle {
                 format!("车筐 / 随身    {}", spot.note)
             } else {
                 "存放 / 随身    点选物品，再取放".into()
